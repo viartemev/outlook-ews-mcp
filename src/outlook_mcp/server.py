@@ -12,7 +12,7 @@ import uvicorn
 from pydantic import TypeAdapter
 from starlette.responses import PlainTextResponse
 
-from . import telemetry
+from . import __version__, telemetry
 from .config import Settings, get_settings
 from .errors import APIError, normalize_exception
 from .exchange_client import ExchangeClient, build_default_backend
@@ -171,6 +171,7 @@ def main() -> None:
     settings = get_settings()
     server = build_mcp_server(settings=settings)
     transport = settings.mcp_transport
+    logger.info("outlook-ews-mcp %s starting (transport=%s)", __version__, transport)
 
     if transport == "stdio":
         server.run()

@@ -77,15 +77,30 @@ publish_container:
   before_script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
-    - export IMAGE_TAG="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
-    - docker build --pull -t "$CI_REGISTRY_IMAGE:$IMAGE_TAG" .
-    - docker run --rm --entrypoint python "$CI_REGISTRY_IMAGE:$IMAGE_TAG" -c "import outlook_mcp.server"
-    - docker push "$CI_REGISTRY_IMAGE:$IMAGE_TAG"
     - |
-      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
-        docker tag "$CI_REGISTRY_IMAGE:$IMAGE_TAG" "$CI_REGISTRY_IMAGE:latest"
-        docker push "$CI_REGISTRY_IMAGE:latest"
+      set -eu
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        echo "$CI_COMMIT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+          || { echo "release tags must look like vX.Y.Z, got $CI_COMMIT_TAG"; exit 1; }
+        VERSION="${CI_COMMIT_TAG#v}"
+        MINOR="${VERSION%.*}"
+        MAJOR="${VERSION%%.*}"
+        TAGS="$VERSION $MINOR $MAJOR latest"
+      else
+        # Default-branch build: moving "edge" plus an immutable per-commit tag.
+        # "latest" is reserved for releases.
+        VERSION="0.0.0.dev0+g${CI_COMMIT_SHORT_SHA}"
+        TAGS="edge sha-${CI_COMMIT_SHORT_SHA}"
       fi
+      IMAGE="$CI_REGISTRY_IMAGE:build"
+      docker build --pull --build-arg VERSION="$VERSION" --build-arg REVISION="$CI_COMMIT_SHA" -t "$IMAGE" .
+      docker run --rm --entrypoint python "$IMAGE" -c "import outlook_mcp.server"
+      # The version inside the image must be the one we are about to tag it with.
+      test "$(docker run --rm --entrypoint python "$IMAGE" -c 'import outlook_mcp; print(outlook_mcp.__version__)')" = "$VERSION"
+      for tag in $TAGS; do
+        docker tag "$IMAGE" "$CI_REGISTRY_IMAGE:$tag"
+        docker push "$CI_REGISTRY_IMAGE:$tag"
+      done
   rules:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

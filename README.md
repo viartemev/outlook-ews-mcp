@@ -404,6 +404,9 @@ docker build -t outlook-ews-mcp .
 docker run --rm --env-file .env outlook-ews-mcp
 ```
 
+Published images are tagged `X.Y.Z`, `X.Y`, `X` and `latest` (the newest release), plus
+`edge` for the current `main`. Pin an exact `X.Y.Z` in production.
+
 The image runs the `stdio` transport by default. To serve HTTP from a container, bind to
 all interfaces (the default `127.0.0.1` is unreachable through a published port) and set
 the bearer token; put TLS in front of it:
