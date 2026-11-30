@@ -228,6 +228,43 @@ def test_send_email_allows_attachment_inside_root(client, tmp_path: Path) -> Non
     assert result["status"] == "submitted"
 
 
+def test_send_email_resolves_relative_attachment_against_root(client, tmp_path: Path) -> None:
+    root = tmp_path / "allowed"
+    root.mkdir()
+    client.settings.attachment_root = root
+    (root / "ok.txt").write_text("hello", encoding="utf-8")
+
+    result = send_email(
+        client,
+        {
+            "to": ["user@example.com"],
+            "subject": "Test",
+            "body": "Hello",
+            "attachments": ["ok.txt"],
+        },
+    )
+    assert result["status"] == "submitted"
+
+
+def test_send_email_rejects_relative_attachment_escaping_root(client, tmp_path: Path) -> None:
+    root = tmp_path / "allowed"
+    root.mkdir()
+    client.settings.attachment_root = root
+    (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(APIError) as excinfo:
+        send_email(
+            client,
+            {
+                "to": ["user@example.com"],
+                "subject": "Test",
+                "body": "Hello",
+                "attachments": ["../secret.txt"],
+            },
+        )
+    assert excinfo.value.code == "validation_error"
+
+
 def test_get_attachment_rejects_save_path_outside_root(client, tmp_path: Path) -> None:
     root = tmp_path / "allowed"
     root.mkdir()
