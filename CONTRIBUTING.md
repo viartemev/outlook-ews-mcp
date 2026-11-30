@@ -19,6 +19,26 @@ uv run --python 3.12 --with '.[dev]' pytest -q
 
 All run in CI (GitHub Actions and GitLab CI) on every push and pull/merge request.
 
+## Releasing
+
+The version is the git tag; nothing in the repo holds a version number.
+
+```bash
+git tag -s v0.2.0 -m "v0.2.0"   # vMAJOR.MINOR.PATCH only
+git push origin v0.2.0
+```
+
+A tag push does everything:
+
+| Where | Result |
+|---|---|
+| GitHub Actions | runs all checks, builds the wheel as `0.2.0`, publishes it to PyPI |
+| GitLab CI | builds the image and pushes `0.2.0`, `0.2`, `0`, `latest` |
+
+Commits on `main` are published as the images `edge` and `sha-<short>`, never as `latest`.
+Untagged local/CI builds report `<next>.devN+g<sha>`. The running server logs its version at
+startup, and the image carries it in `org.opencontainers.image.version`.
+
 ## Testing without a real Exchange server
 
 None of the test suite talks to a real Exchange server. Tests fake the EWS layer in one of two ways:
