@@ -77,17 +77,15 @@ class ContactOperationsMixin(BaseEWSBackend):
                 | Q(email_addresses__EmailAddress2__icontains=query)
                 | Q(email_addresses__EmailAddress3__icontains=query)
             )
-            try:
+            with self._ews_errors():
                 qs = self.account.contacts.filter(contact_filter).only(*_CONTACT_SUMMARY_FIELDS)[
                     : request.limit
                 ]
                 results.extend(
                     self._contact_summary_from_contact(contact, "personal") for contact in qs
                 )
-            except Exception as exc:  # noqa: BLE001
-                raise self._map_exception(exc) from exc
         if request.source in {"gal", "all"} and len(results) < request.limit:
-            try:
+            with self._ews_errors():
                 resolved = ResolveNames(protocol=self.account.protocol).call(
                     unresolved_entries=[request.query],
                     return_full_contact_data=True,
@@ -146,8 +144,6 @@ class ContactOperationsMixin(BaseEWSBackend):
                         )
                     if len(results) >= request.limit:
                         break
-            except Exception as exc:  # noqa: BLE001
-                raise self._map_exception(exc) from exc
         return results[: request.limit]
 
     def get_contact(self, request: GetContactRequest) -> ContactFull:
@@ -158,7 +154,7 @@ class ContactOperationsMixin(BaseEWSBackend):
         return self._contact_full_from_item(item, item_id=item.id, source="personal")
 
     def _get_gal_contact(self, address: str) -> ContactFull:
-        try:
+        with self._ews_errors(item_id=address):
             resolved = list(
                 ResolveNames(protocol=self.account.protocol).call(
                     unresolved_entries=[address],
@@ -167,8 +163,6 @@ class ContactOperationsMixin(BaseEWSBackend):
                     contact_data_shape="AllProperties",
                 )
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=address) from exc
 
         for entry in resolved:
             if isinstance(entry, Exception):
@@ -279,11 +273,9 @@ class ContactOperationsMixin(BaseEWSBackend):
             if request.phone
             else [],
         )
-        try:
+        with self._ews_errors():
             contact.save()
             return ActionResult(id=contact.id or "", status="created")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def update_contact(self, request: UpdateContactRequest) -> ActionResult:
         contact = self._fetch_item(request.id, folder=self.account.contacts, expected_type=Contact)
@@ -326,19 +318,15 @@ class ContactOperationsMixin(BaseEWSBackend):
             # Nothing to change -- saving anyway with update_fields=None writes every
             # loaded field back, which can clobber a concurrent edit to this contact.
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        try:
+        with self._ews_errors(item_id=request.id):
             contact.save(update_fields=save_fields)
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def delete_contact(self, request: DeleteContactRequest) -> ActionResult:
         contact = self._fetch_item(request.id, folder=self.account.contacts, expected_type=Contact)
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.hard_delete:
                 contact.delete()
             else:
                 contact.move_to_trash()
             return ActionResult(id=request.id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc

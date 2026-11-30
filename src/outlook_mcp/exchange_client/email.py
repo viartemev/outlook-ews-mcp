@@ -543,10 +543,8 @@ class EmailOperationsMixin(BaseEWSBackend):
             filters["has_attachments"] = request.has_attachments
         if filters:
             qs = qs.filter(**filters)
-        try:
+        with self._ews_errors():
             items = list(qs[request.offset : request.offset + request.limit])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return [self._to_email_summary(item) for item in items]
 
     def get_email(self, request: GetEmailRequest) -> EmailFull:
@@ -612,7 +610,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         if not need:
             return selected
         fetched: dict[str, Any] = {}
-        try:
+        with self._ews_errors():
             ids = [ItemId(id=item.id, changekey=None) for item in need]
             for result in self.account.fetch(ids=ids):
                 if isinstance(result, ErrorItemNotFound):
@@ -620,8 +618,6 @@ class EmailOperationsMixin(BaseEWSBackend):
                 if isinstance(result, Exception):
                     raise result
                 fetched[result.id] = result
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         full_items = []
         for item in selected:
             if item is anchor:
@@ -649,7 +645,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     "falling back to a subject match",
                     type(exc).__name__,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # Anything else -- throttling, auth, a transient timeout -- says
                 # nothing about whether the restriction is supported. Surface it
                 # like the rest of the module does instead of quietly returning a
@@ -659,15 +655,13 @@ class EmailOperationsMixin(BaseEWSBackend):
         normalized = normalize_subject(subject)
         if not normalized:
             return []
-        try:
+        with self._ews_errors():
             qs = (
                 folder.filter(subject__icontains=normalized)
                 .only(*_THREAD_CANDIDATE_FIELDS)
                 .order_by("-datetime_received")
             )
             items = list(qs[:limit])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         # icontains also matches subjects that merely embed this one.
         target = normalized.casefold()
         return [item for item in items if normalize_subject(item.subject).casefold() == target]
@@ -682,7 +676,7 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def search_emails(self, request: SearchEmailsRequest) -> list[EmailSummary]:
         searchable: Folder | FolderCollection
-        try:
+        with self._ews_errors():
             if request.folder:
                 searchable = self._resolve_folder(request.folder)
             else:
@@ -721,8 +715,6 @@ class EmailOperationsMixin(BaseEWSBackend):
                     )
                     query = Q(subject__icontains=request.query) | Q(author__icontains=request.query)
                     items = self._search_items(searchable, query, request)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return [self._to_email_summary(item) for item in items]
 
     def _search_items(
@@ -746,7 +738,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         # sent copy into self.folder, so point it at Sent instead -- otherwise the
         # message is delivered but its copy lands in Drafts.
         message.folder = account.sent
-        try:
+        with self._ews_errors():
             message.send_and_save()
             # send_and_save() doesn't hand back the id of the sent-and-saved copy.
             return SendResult(
@@ -754,11 +746,9 @@ class EmailOperationsMixin(BaseEWSBackend):
                 status="submitted",
                 sent_copy_mailbox=str(request.from_mailbox) if request.from_mailbox else None,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def reply_email(self, request: ReplyEmailRequest) -> SendResult:
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.mentions:
                 draft = self.create_reply_draft(
                     CreateReplyDraftRequest.model_validate(request.model_dump())
@@ -766,8 +756,6 @@ class EmailOperationsMixin(BaseEWSBackend):
                 return self.send_draft(SendDraftRequest(id=draft.id))
             response = self._reply_response(request)
             return self._send_response_object(response, request.attachments)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def _reply_response(self, request: ReplyEmailRequest) -> Any:
         item = self._fetch_item(request.id, expected_type=Message)
@@ -787,7 +775,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         return response
 
     def create_reply_draft(self, request: CreateReplyDraftRequest) -> ActionResult:
-        try:
+        with self._ews_errors(item_id=request.id):
             response = self._reply_response(request)
             draft = response.save(self.account.drafts)
             if request.attachments or request.mentions:
@@ -799,22 +787,18 @@ class EmailOperationsMixin(BaseEWSBackend):
                     message.save(update_fields=["x_mentions"])
                 self._attach_files(message, request.attachments)
             return ActionResult(id=draft.id, status="draft")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
         # Meeting invites arrive as IPM.Schedule.Meeting.* (MeetingRequest, not
         # Message); EWS ForwardItem handles them natively, so accept both here.
         item = self._fetch_item(request.id, expected_type=(Message, MeetingRequest))
-        try:
+        with self._ews_errors(item_id=request.id):
             response = item.create_forward(
                 subject=forward_subject(item.subject),
                 body=self._with_signature(request.comment or "", "text", request.include_signature),
                 to_recipients=[self._mailbox(address) for address in request.to],
             )
             return self._send_response_object(response, request.attachments)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def _send_response_object(self, response: Any, attachments: list[Path]) -> SendResult:
         # create_reply/create_reply_all/create_forward response objects have no attachments
@@ -833,17 +817,15 @@ class EmailOperationsMixin(BaseEWSBackend):
     def move_email(self, request: FolderActionRequest) -> ActionResult:
         item = self._fetch_item(request.id, expected_type=Message)
         destination = self._resolve_folder(request.folder)
-        try:
+        with self._ews_errors(item_id=request.id):
             # item.move() returns None and mutates item.id/changekey in place.
             item.move(to_folder=destination)
             return ActionResult(id=item.id or request.id, status="moved", new_folder=request.folder)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def copy_email(self, request: FolderActionRequest) -> ActionResult:
         item = self._fetch_item(request.id, expected_type=Message)
         destination = self._resolve_folder(request.folder)
-        try:
+        with self._ews_errors(item_id=request.id):
             # item.copy() returns an (id, changekey) tuple for the new item, unlike item.move().
             result = item.copy(to_folder=destination)
             new_id = result[0] if result else None
@@ -853,21 +835,17 @@ class EmailOperationsMixin(BaseEWSBackend):
                 new_folder=request.folder,
                 new_id=new_id,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def delete_email(self, request: DeleteEmailRequest) -> ActionResult:
         item = self._fetch_item(
             request.id, expected_type=Message, only_fields=("parent_folder_id",)
         )
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.hard_delete:
                 item.delete()
             else:
                 item.move_to_trash()
             return ActionResult(id=request.id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def mark_email(self, request: MarkEmailRequest) -> ActionResult:
         item = self._fetch_item(request.id, expected_type=Message)
@@ -903,11 +881,9 @@ class EmailOperationsMixin(BaseEWSBackend):
         if not save_fields:
             # Nothing to change -- saving anyway would still write every loaded field back.
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        try:
+        with self._ews_errors(item_id=request.id):
             item.save(update_fields=save_fields)
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def _bulk_result(
         self,
@@ -942,28 +918,22 @@ class EmailOperationsMixin(BaseEWSBackend):
     def move_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         destination = self._resolve_folder(request.folder)
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_move(ids=ids, to_folder=destination)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results)
 
     def copy_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         destination = self._resolve_folder(request.folder)
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_copy(ids=ids, to_folder=destination)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results)
 
     def delete_emails(self, request: BulkDeleteEmailsRequest) -> BulkResult:
         delete_type = HARD_DELETE if request.hard_delete else MOVE_TO_DELETED_ITEMS
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_delete(ids=ids, delete_type=delete_type)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results, not_found_is_success=True)
 
     def mark_emails(self, request: BulkMarkEmailsRequest) -> BulkResult:
@@ -1007,10 +977,8 @@ class EmailOperationsMixin(BaseEWSBackend):
             )
         # Exchange clears the property on None; an empty list is not the same thing.
         item.categories = updated or None
-        try:
+        with self._ews_errors(item_id=request.id):
             item.save(update_fields=["categories"])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
         return ActionResult(
             id=request.id,
             status="updated",
@@ -1062,7 +1030,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             config = self.account.calendar.get_user_configuration(name="CategoryList")
         except ErrorItemNotFound:
             return None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise self._map_exception(exc) from exc
         xml_data = getattr(config, "xml_data", None)
         if not xml_data:
@@ -1106,10 +1074,8 @@ class EmailOperationsMixin(BaseEWSBackend):
         for name in request.folders:
             folder = self._resolve_folder(name)
             qs = folder.all().only("categories", "datetime_received")
-            try:
+            with self._ews_errors():
                 items = list(qs.order_by("-datetime_received")[: request.limit])
-            except Exception as exc:  # noqa: BLE001
-                raise self._map_exception(exc) from exc
             for item in items:
                 for category in getattr(item, "categories", None) or []:
                     label = category.strip()
@@ -1122,25 +1088,21 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def list_folders(self, request: ListFoldersRequest) -> list[FolderInfo]:
         folder = self._resolve_folder(request.parent)
-        try:
+        with self._ews_errors():
             return (
                 [self._to_folder_info(child, request.depth - 1) for child in folder.children]
                 if request.depth != 0
                 else [self._to_folder_info(folder, 0)]
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def create_folder(self, request: CreateFolderRequest) -> ActionResult:
         parent = self._resolve_folder(request.parent)
         folder = Folder(parent=parent, name=request.name)
-        try:
+        with self._ews_errors():
             folder.save()
             return ActionResult(
                 id=getattr(folder, "id", ""), status="created", path=self._folder_path(folder)
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def _ensure_not_distinguished(self, folder: Folder, *, action: str) -> None:
         # Exchange refuses server-side too (ErrorDeleteDistinguishedFolder), but a
@@ -1157,31 +1119,25 @@ class EmailOperationsMixin(BaseEWSBackend):
         folder = self._resolve_folder(request.folder)
         self._ensure_not_distinguished(folder, action="rename")
         folder.name = request.name
-        try:
+        with self._ews_errors():
             folder.save(update_fields=["name"])
             return ActionResult(
                 id=getattr(folder, "id", ""), status="renamed", path=self._folder_path(folder)
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def delete_folder(self, request: DeleteFolderRequest) -> ActionResult:
         folder = self._resolve_folder(request.folder)
         self._ensure_not_distinguished(folder, action="delete")
         folder_id = getattr(folder, "id", "")
-        try:
+        with self._ews_errors():
             folder.delete(delete_type=HARD_DELETE if request.hard_delete else MOVE_TO_DELETED_ITEMS)
             return ActionResult(id=folder_id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def create_draft(self, request: DraftEmailRequest) -> ActionResult:
         message = self._make_message(request)
-        try:
+        with self._ews_errors():
             message.save()
             return ActionResult(id=message.id or "", status="draft")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def update_draft(self, request: UpdateDraftRequest) -> ActionResult:
         item = self._fetch_item(request.id, folder=self.account.drafts, expected_type=Message)
@@ -1209,7 +1165,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             setattr(item, item_field, value)
             updated_fields.append(request_field)
             save_fields.append(item_field)
-        try:
+        with self._ews_errors(item_id=request.id):
             if "body" in fields_set and (request.mentions or getattr(item, "x_mentions", None)):
                 # A replacement body must not leave a stale notification header.
                 item.x_mentions = self._mention_header(request.mentions)
@@ -1225,8 +1181,6 @@ class EmailOperationsMixin(BaseEWSBackend):
             if save_fields:
                 item.save(update_fields=save_fields)
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def send_draft(self, request: SendDraftRequest) -> SendResult:
         item = self._fetch_item(
@@ -1240,13 +1194,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         submission_id = str(uuid4())
         item.mcp_submission_id = submission_id
         # Save before SendItem. If this fails, no send was attempted.
-        try:
+        with self._ews_errors(item_id=request.id):
             item.save(update_fields=["mcp_submission_id"])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
         try:
             item.send(copy_to_folder=self.account.sent)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Never invite a blind retry after a potentially successful SendItem.
             raise APIError(
                 "send_outcome_unknown",
@@ -1278,7 +1230,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     result.datetime_sent = copies[0].datetime_sent
                     result.status = "sent_confirmed"
                     return result
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # The send already succeeded; a failed read must not look like a
                 # failed send (which encourages a duplicate).
                 result.warning = "Exchange accepted SendItem, but Sent Items verification failed."
@@ -1317,14 +1269,10 @@ class EmailOperationsMixin(BaseEWSBackend):
                 details=[{"field": "path", "reason": f"no such file: {path}"}],
             )
         item = self._fetch_item(request.email_id, expected_type=Message)
-        try:
+        with self._ews_errors(item_id=request.email_id):
             # Same fd-validated read path as outgoing mail, so a FIFO or a file
             # swapped after the stat gets rejected here too.
             self._attach_files(item, [path])
-        except APIError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.email_id) from exc
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])
 
     def delete_attachment(self, request: DeleteAttachmentRequest) -> ActionResult:
@@ -1332,10 +1280,8 @@ class EmailOperationsMixin(BaseEWSBackend):
         for attachment in getattr(item, "attachments", None) or []:
             attachment_id = getattr(getattr(attachment, "attachment_id", None), "id", None)
             if attachment_id == request.attachment_id:
-                try:
+                with self._ews_errors(item_id=request.email_id):
                     item.detach(attachment)
-                except Exception as exc:  # noqa: BLE001
-                    raise self._map_exception(exc, item_id=request.email_id) from exc
                 return ActionResult(
                     id=request.email_id, status="updated", updated_fields=["attachments"]
                 )
@@ -1363,10 +1309,8 @@ class EmailOperationsMixin(BaseEWSBackend):
             expected_type=Message,
             only_fields=("subject", "mime_content"),
         )
-        try:
+        with self._ews_errors(item_id=request.id):
             raw = item.mime_content
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
         if raw is None:
             raise APIError(
                 "exchange_error", "exchange did not return MIME content for this message"
@@ -1414,7 +1358,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     except APIError:
                         os.unlink(path.name, dir_fd=directory_fd)
                         raise
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         os.unlink(path.name, dir_fd=directory_fd)
                         raise self._map_exception(exc, item_id=request.email_id) from exc
                     return AttachmentResult(
