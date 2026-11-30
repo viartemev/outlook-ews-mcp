@@ -2,7 +2,7 @@
 
 <p align="right"><a href="README.md">English</a> · <b>Русский</b></p>
 
-![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![MCP](https://img.shields.io/badge/MCP-server-7c3aed)
 ![Exchange](https://img.shields.io/badge/Microsoft%20Exchange-EWS-0a7ea4)
 ![Status](https://img.shields.io/badge/status-beta-orange)
@@ -265,7 +265,7 @@ EXCHANGE_AUTH_TYPE=NTLM
 | `MCP_MAX_CONCURRENCY` | `4` | Сколько вызовов "только для чтения" выполняются одновременно (1–8); операции записи всегда выполняются монопольно. См. [Очередь запросов](#очередь-запросов) |
 | `MCP_MAX_QUEUE_SIZE` | `20` | Сколько вызовов может быть принято одновременно, включая выполняющиеся и ожидающие (1–1000); сверх лимита — сразу ошибка `server_busy` |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` или `ERROR` |
-| `LOG_FILE` | не задано (stderr) | Путь к файлу логов; если задан, защитите его правами ОС |
+| `LOG_FILE` | не задано (stderr) | Путь к файлу логов (ротация на 10 МБ, 3 копии; не должен быть каталогом); если задан, защитите его правами ОС |
 
 **Поведение, не привязанное к одной переменной:**
 
@@ -423,6 +423,17 @@ OUTLOOK_MCP_SMOKE_INCLUDE_DATA=true outlook-ews-mcp-smoke
 ```bash
 docker build -t outlook-ews-mcp .
 docker run --rm --env-file .env outlook-ews-mcp
+```
+
+По умолчанию образ запускает транспорт `stdio`. Чтобы отдавать HTTP из контейнера, привяжитесь
+ко всем интерфейсам (дефолтный `127.0.0.1` недоступен через проброшенный порт) и задайте
+bearer-токен; TLS ставьте перед сервером:
+
+```bash
+docker run --rm --env-file .env \
+  -e MCP_TRANSPORT=streamable-http -e MCP_HTTP_HOST=0.0.0.0 \
+  -e MCP_HTTP_AUTH_TOKEN="$(openssl rand -hex 32)" \
+  -p 127.0.0.1:8080:8080 outlook-ews-mcp
 ```
 
 ## CI/CD

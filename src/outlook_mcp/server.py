@@ -5,6 +5,7 @@ import secrets
 import sys
 import time
 import traceback
+from logging.handlers import RotatingFileHandler
 from typing import Any
 
 import uvicorn
@@ -24,8 +25,10 @@ logger = logging.getLogger(__name__)
 
 def configure_logging(settings: Settings) -> None:
     handlers: list[logging.Handler]
-    if settings.log_file is not None and not settings.log_file.is_dir():
-        handlers = [logging.FileHandler(settings.log_file)]
+    if settings.log_file is not None:
+        handlers = [
+            RotatingFileHandler(settings.log_file, maxBytes=10 * 1024 * 1024, backupCount=3)
+        ]
     else:
         handlers = [logging.StreamHandler(sys.stderr)]
     # LOG_LEVEL only applies to our own loggers. The root level stays at the

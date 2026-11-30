@@ -670,12 +670,20 @@ def test_configure_logging_writes_to_a_file(tmp_path, settings, monkeypatch) -> 
     log_file = tmp_path / "server.log"
     monkeypatch.setattr(settings, "log_file", log_file)
 
-    configure_logging(settings)
-    logging.getLogger("outlook_mcp.test").warning("hello file")
-    for handler in logging.getLogger().handlers:
-        handler.flush()
-
-    assert log_file.exists()
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        configure_logging(settings)
+        logging.getLogger("outlook_mcp.test").warning("hello file")
+        for handler in root.handlers:
+            handler.flush()
+        assert log_file.exists()
+    finally:
+        # Close what we opened, or the file handle leaks into later tests.
+        for handler in list(root.handlers):
+            if handler not in before:
+                root.removeHandler(handler)
+                handler.close()
 
 
 def test_added_attachment_hook_resolves_relative_paths(tmp_path, settings, monkeypatch) -> None:
