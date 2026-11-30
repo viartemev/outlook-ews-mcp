@@ -16,8 +16,8 @@ testable Python service — no direct mailbox scripting required.
 
 > **Renamed from `outlook-mcp`.** That name was already taken on PyPI by an unrelated
 > project, so the distribution and CLI name are now `outlook-ews-mcp`. The Python import
-> path is unchanged. Until the first tagged PyPI release, install from this repository as
-> shown below.
+> path is unchanged. The package is not published to PyPI: use the Docker image or install
+> from this repository as shown below.
 
 ## Contents
 
@@ -425,7 +425,7 @@ audit, and package builds, using the `uv` version pinned in `pyproject.toml`.
 
 | | |
 | --- | --- |
-| GitHub | Additionally publishes tagged releases (`v*`) to PyPI via OIDC trusted publishing. Before the first release, configure a PyPI pending publisher for repository `viartemev/outlook-ews-mcp`, workflow `ci.yml`, and environment `pypi` — no long-lived PyPI token is stored in GitHub. |
+| GitHub | Additionally pushes a multi-arch (amd64/arm64) Docker image to `ghcr.io/viartemev/outlook-ews-mcp` on `main` (`edge`) and on `vX.Y.Z` tags (`X.Y.Z`, `X.Y`, `X`, `latest`) using the built-in `GITHUB_TOKEN`. |
 | GitLab | Additionally builds and pushes a Docker image to the GitLab Container Registry on the default branch and on tags, using the built-in `CI_REGISTRY` / `CI_REGISTRY_USER` / `CI_REGISTRY_PASSWORD` / `CI_REGISTRY_IMAGE` variables. |
 
 Default image tagging behavior:

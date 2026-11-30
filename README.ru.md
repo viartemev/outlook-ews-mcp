@@ -17,8 +17,8 @@
 
 > **Переименован из `outlook-mcp`.** Это имя уже занято на PyPI другим, не связанным с
 > проектом пакетом, поэтому имя дистрибутива и CLI теперь `outlook-ews-mcp`. Путь
-> Python-импорта не изменился. До первого релиза в PyPI ставьте пакет прямо из этого
-> репозитория, как показано ниже.
+> Python-импорта не изменился. В PyPI пакет не публикуется: используйте Docker-образ или ставьте
+> прямо из этого репозитория, как показано ниже.
 
 ## Содержание
 
@@ -447,7 +447,7 @@ docker run --rm --env-file .env \
 
 | | |
 | --- | --- |
-| GitHub | Дополнительно публикует релизы по тегам (`v*`) в PyPI через OIDC trusted publishing. Перед первым релизом настройте PyPI pending publisher для репозитория `viartemev/outlook-ews-mcp`, workflow `ci.yml` и окружения `pypi` — долгоживущий PyPI-токен в GitHub не хранится. |
+| GitHub | Дополнительно пушит мультиархитектурный (amd64/arm64) Docker-образ в `ghcr.io/viartemev/outlook-ews-mcp` на `main` (`edge`) и по тегам `vX.Y.Z` (`X.Y.Z`, `X.Y`, `X`, `latest`) через встроенный `GITHUB_TOKEN`. |
 | GitLab | Дополнительно собирает и пушит Docker-образ в GitLab Container Registry на default-ветке и по тегам, используя встроенные переменные `CI_REGISTRY` / `CI_REGISTRY_USER` / `CI_REGISTRY_PASSWORD` / `CI_REGISTRY_IMAGE`. |
 
 Тегирование образов по умолчанию:
