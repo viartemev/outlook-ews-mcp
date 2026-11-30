@@ -404,7 +404,7 @@ docker build -t outlook-ews-mcp .
 docker run --rm --env-file .env outlook-ews-mcp
 ```
 
-Published images are tagged `X.Y.Z`, `X.Y`, `X` and `latest` (the newest release), plus
+Images are published to `ghcr.io/viartemev/outlook-ews-mcp` (linux/amd64 and arm64), tagged `X.Y.Z`, `X.Y`, `X` and `latest` (the newest release), plus
 `edge` for the current `main`. Pin an exact `X.Y.Z` in production.
 
 The image runs the `stdio` transport by default. To serve HTTP from a container, bind to

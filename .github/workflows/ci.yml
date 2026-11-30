@@ -83,3 +83,49 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - run: uv build
       - run: uv publish --trusted-publishing always
+
+  publish-docker:
+    # Same release flow as PyPI: a vX.Y.Z tag pushes X.Y.Z, X.Y, X and latest to GHCR;
+    # a push to main pushes edge and sha-<short>. Plain docker CLI on purpose: no
+    # third-party actions to pin.
+    if: github.event_name == 'push'
+    needs: [lint, typecheck, test, security, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Work out version and tags
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            TAGS="$VERSION ${VERSION%.*} ${VERSION%%.*} latest"
+          else
+            SHORT="${GITHUB_SHA::7}"
+            VERSION="0.0.0.dev0+g${SHORT}"
+            TAGS="edge sha-${SHORT}"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TAGS=$TAGS" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Smoke-test the image
+        run: |
+          docker build --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" -t smoke .
+          docker run --rm --entrypoint python smoke -c "import outlook_mcp.server"
+          test "$(docker run --rm --entrypoint python smoke -c 'import outlook_mcp; print(outlook_mcp.__version__)')" = "$VERSION"
+      - name: Build and push (amd64 + arm64)
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx create --use
+          args=""
+          for tag in $TAGS; do args="$args -t $IMAGE:$tag"; done
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            $args --push .

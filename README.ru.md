@@ -425,7 +425,7 @@ docker build -t outlook-ews-mcp .
 docker run --rm --env-file .env outlook-ews-mcp
 ```
 
-Образы публикуются с тегами `X.Y.Z`, `X.Y`, `X` и `latest` (последний релиз), а также `edge`
+Образы публикуются в `ghcr.io/viartemev/outlook-ews-mcp` (linux/amd64 и arm64) с тегами `X.Y.Z`, `X.Y`, `X` и `latest` (последний релиз), а также `edge`
 для текущего `main`. В продакшене фиксируйте точный `X.Y.Z`.
 
 По умолчанию образ запускает транспорт `stdio`. Чтобы отдавать HTTP из контейнера, привяжитесь
