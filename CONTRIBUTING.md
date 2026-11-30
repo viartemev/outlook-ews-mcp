@@ -32,7 +32,7 @@ A tag push does everything:
 
 | Where | Result |
 |---|---|
-| GitHub Actions | runs all checks, builds the wheel as `0.2.0`, publishes it to PyPI, and pushes the multi-arch (amd64/arm64) image `ghcr.io/viartemev/outlook-ews-mcp` as `0.2.0`, `0.2`, `0`, `latest` |
+| GitHub Actions | runs all checks, then pushes the multi-arch (amd64/arm64) image `ghcr.io/viartemev/outlook-ews-mcp` as `0.2.0`, `0.2`, `0`, `latest` |
 | GitLab CI | builds the image and pushes the same tags to the GitLab registry |
 
 Commits on `main` are published as the images `edge` and `sha-<short>`, never as `latest`.
