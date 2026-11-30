@@ -100,13 +100,13 @@ get_attachment = tool_handler(
 
 
 def _validate_added_attachment(client: ExchangeClient, request: Any) -> None:
-    path = request.path
-    root = client.settings.attachment_root
-    if not path.is_absolute() and root is not None:
-        # Mirrors the backend: a relative path means "relative to the root",
-        # never relative to the server's own working directory.
-        path = root / path
-    _validate_attachments([path], client.settings)
+    _validate_attachments([request.path], client.settings)
+
+
+def _rooted(path: Path, root: Path | None) -> Path:
+    """A relative attachment path means "relative to the root", as in the backend --
+    never relative to the server's own working directory."""
+    return root / path if root is not None and not path.is_absolute() else path
 
 
 add_attachment = tool_handler(
@@ -147,6 +147,7 @@ def _validate_within_root(paths: list[Path], root: Path | None, field: str) -> N
 
 
 def _validate_attachments(attachments: list[Path], settings: Settings) -> None:
+    attachments = [_rooted(path, settings.attachment_root) for path in attachments]
     _validate_within_root(attachments, settings.attachment_root, "attachments")
 
     if len(attachments) > settings.attachment_max_count:
