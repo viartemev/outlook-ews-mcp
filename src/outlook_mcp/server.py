@@ -111,13 +111,15 @@ class ToolRegistry:
                 round(ews.total_ms),
             )
             return result, False
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             api_error = normalize_exception(exc)
             # The backend wraps unexpected exceptions in InternalError; the
             # innermost cause is the one whose type and frames point at the bug.
             root = exc
-            while root.__cause__ is not None:
+            seen = {id(root)}
+            while root.__cause__ is not None and id(root.__cause__) not in seen:
                 root = root.__cause__  # type: ignore[assignment]
+                seen.add(id(root))
             duration_ms = round((time.perf_counter() - started) * 1000)
             logger.warning(
                 "tool=%s status=error duration_ms=%s ews_requests=%s ews_ms=%s error=%s "

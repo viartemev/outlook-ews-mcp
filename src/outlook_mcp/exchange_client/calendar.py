@@ -226,7 +226,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
         mailbox = str(request.mailbox)
         start = self._to_ews_datetime(request.start)
         end = self._to_ews_datetime(request.end)
-        try:
+        with self._ews_errors():
             views = list(
                 self.account.protocol.get_free_busy_info(
                     accounts=[(mailbox, "Required", False)],
@@ -235,8 +235,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
                     requested_view="Detailed",
                 )
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         if not views:
             return [], False
         if isinstance(views[0], Exception):
@@ -278,15 +276,13 @@ class CalendarOperationsMixin(BaseEWSBackend):
         start = self._to_ews_datetime(request.start, target_account)
         end = self._to_ews_datetime(request.end, target_account)
         qs = folder.view(start=start, end=end).only(*_EVENT_SUMMARY_FIELDS)
-        try:
+        with self._ews_errors():
             candidates = iter(qs)
             if not request.include_recurring:
                 candidates = (
                     item for item in candidates if not getattr(item, "is_recurring", False)
                 )
             items = list(islice(candidates, request.limit + 1))
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         truncated = len(items) > request.limit
         return (
             [
@@ -373,7 +369,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
             if request.recurrence
             else None,
         )
-        try:
+        with self._ews_errors():
             item.save(
                 send_meeting_invitations="SendToAllAndSaveCopy"
                 if request.attendees
@@ -387,8 +383,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
                 end=end,
                 invite_sent=bool(request.attendees),
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def update_event(self, request: UpdateEventRequest) -> ActionResult:
         item = self._fetch_item(
@@ -467,7 +461,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
             # Nothing actually changed -- saving anyway would still fire attendee
             # notifications per request.send_updates (default "all") for a no-op update.
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        try:
+        with self._ews_errors(item_id=request.id):
             invitations = {
                 "none": "SendToNone",
                 "all": "SendToAllAndSaveCopy",
@@ -475,8 +469,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
             }[request.send_updates]
             item.save(update_fields=save_fields, send_meeting_invitations=invitations)
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     @staticmethod
     def _attendee_address(attendee: Any) -> str:
@@ -518,7 +510,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
             folder=self._calendar_folder(request.calendar_id),
             expected_type=CalendarItem,
         )
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.notify_attendees and request.cancel_message:
                 item.cancel(body=request.cancel_message)
             else:
@@ -528,8 +520,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
                     else "SendToNone"
                 )
             return ActionResult(id=request.id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def respond_to_invite(self, request: RespondToInviteRequest) -> ActionResult:
         item = self._fetch_item(
@@ -538,7 +528,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
             expected_type=CalendarItem,
             only_fields=("parent_folder_id",),
         )
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.response == "accept":
                 item.accept(body=request.message)
             elif request.response == "tentative":
@@ -546,8 +536,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
             else:
                 item.decline(body=request.message)
             return ActionResult(id=request.id, status=request.response)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def find_free_slots(self, request: FindFreeSlotsRequest) -> list[FreeSlot]:
         start = self._to_ews_datetime(request.start)
@@ -556,7 +544,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
         # is independent of the requested meeting duration -- a 1-minute meeting
         # still has to be checked against 5-minute-wide free/busy samples.
         sample_minutes = max(request.duration, 5)
-        try:
+        with self._ews_errors():
             views = list(
                 self.account.protocol.get_free_busy_info(
                     accounts=[(str(address), "Required", False) for address in request.attendees],
@@ -568,8 +556,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
                     requested_view="DetailedMerged",
                 )
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
         for view in views:
             if isinstance(view, Exception):
@@ -644,7 +630,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
     _CALENDAR_FOLDER_CLASS = "IPF.Appointment"
 
     def list_calendars(self) -> list[CalendarInfo]:
-        try:
+        with self._ews_errors():
             default_id = self.account.calendar.id
             # Unlike _get_folder_by_id (which avoids walk() because it already knows the
             # target id), discovering *every* calendar folder in the tree has no id to look
@@ -656,8 +642,6 @@ class CalendarOperationsMixin(BaseEWSBackend):
                 for folder in self.account.root.walk()
                 if getattr(folder, "folder_class", None) == self._CALENDAR_FOLDER_CLASS
             ]
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return [
             CalendarInfo(
                 id=folder.id,
@@ -669,20 +653,16 @@ class CalendarOperationsMixin(BaseEWSBackend):
         ]
 
     def list_room_lists(self) -> list[RoomListInfo]:
-        try:
+        with self._ews_errors():
             room_lists = list(self.account.protocol.get_roomlists())
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return [
             RoomListInfo(name=room_list.name, email=room_list.email_address)
             for room_list in room_lists
         ]
 
     def list_rooms(self, request: ListRoomsRequest) -> list[RoomInfo]:
-        try:
+        with self._ews_errors():
             rooms = list(self.account.protocol.get_rooms(str(request.room_list)))
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return [RoomInfo(name=room.name, email=room.email_address) for room in rooms]
 
     def delete_events(self, request: BulkDeleteEventsRequest) -> BulkResult:
