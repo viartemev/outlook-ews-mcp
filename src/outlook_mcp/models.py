@@ -83,6 +83,10 @@ class EmailSummary(ExchangeModel):
     #: On the summary rather than EmailFull, so a listing can lead straight to
     #: get_thread without fetching every message first.
     conversation_id: str | None = None
+    #: How the mailbox owner is addressed, from Exchange's own delivery flags
+    #: (no recipient lists fetched): "to", "cc", or None for Bcc,
+    #: distribution-list mail and items with no recipients (e.g. sent mail).
+    recipient_role: Literal["to", "cc"] | None = None
 
 
 class EmailFull(EmailSummary):
@@ -182,6 +186,9 @@ class ListEmailsRequest(ExchangeModel):
     before: date | None = None
     unread_only: bool = False
     has_attachments: bool | None = None
+    #: Only messages where the mailbox owner is directly in To ("to") or only
+    #: in Cc ("cc"); see EmailSummary.recipient_role.
+    recipient_role: Literal["to", "cc"] | None = None
     #: Fill `preview` with the first 200 characters of each body. Off by default:
     #: EWS can only return whole bodies, so this downloads every listed message
     #: in full.

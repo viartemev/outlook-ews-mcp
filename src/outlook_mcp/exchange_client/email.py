@@ -24,7 +24,13 @@ from exchangelib.errors import (
 from exchangelib.extended_properties import ExtendedProperty, Flag
 from exchangelib.fields import InvalidField, InvalidFieldForVersion
 from exchangelib.folders import FolderCollection
-from exchangelib.items import HARD_DELETE, MOVE_TO_DELETED_ITEMS, MeetingRequest
+from exchangelib.items import (
+    HARD_DELETE,
+    MOVE_TO_DELETED_ITEMS,
+    MeetingCancellation,
+    MeetingRequest,
+    MeetingResponse,
+)
 from exchangelib.properties import ConversationId, ItemId
 
 from ..errors import APIError, NotFoundError
@@ -110,6 +116,28 @@ class MentionHeader(ExtendedProperty):
     property_type = "String"
 
 
+class MessageToMe(ExtendedProperty):
+    """PidTagMessageToMe -- set by the store on delivery when the mailbox owner
+    is a direct To recipient (not via a distribution list)."""
+
+    property_tag = 0x0057
+    property_type = "Boolean"
+
+
+class MessageCcMe(ExtendedProperty):
+    """PidTagMessageCcMe -- same as MessageToMe, for Cc."""
+
+    property_tag = 0x0058
+    property_type = "Boolean"
+
+
+def _register(item_cls: type, field_name: str, field_cls: type[ExtendedProperty]) -> None:
+    try:
+        item_cls.get_field_by_fieldname(field_name)  # type: ignore[attr-defined]
+    except InvalidField:
+        item_cls.register(field_name, field_cls)  # type: ignore[attr-defined]
+
+
 for _field_name, _field_cls in (
     ("flag_status", Flag),
     ("flag_start_date", FlagStartDate),
@@ -117,10 +145,13 @@ for _field_name, _field_cls in (
     ("mcp_submission_id", SubmissionId),
     ("x_mentions", MentionHeader),
 ):
-    try:
-        Message.get_field_by_fieldname(_field_name)
-    except InvalidField:
-        Message.register(_field_name, _field_cls)
+    _register(Message, _field_name, _field_cls)
+
+# Meeting items share the inbox with messages but are not Message subclasses,
+# so a listing projecting these fields needs them registered on every type.
+for _item_cls in (Message, MeetingRequest, MeetingResponse, MeetingCancellation):
+    _register(_item_cls, "to_me", MessageToMe)
+    _register(_item_cls, "cc_me", MessageCcMe)
 
 #: PidTagFlagStatus values: None = not flagged, 1 = completed, 2 = flagged.
 _FLAG_STATUS = {"flagged": 2, "complete": 1, "none": None}
@@ -153,6 +184,8 @@ _EMAIL_SUMMARY_FIELDS = (
     "importance",
     "categories",
     "conversation_id",
+    "to_me",
+    "cc_me",
 )
 
 
@@ -243,6 +276,13 @@ class EmailOperationsMixin(BaseEWSBackend):
             importance=self._normalize_importance(getattr(item, "importance", None)),
             categories=list(getattr(item, "categories", None) or []),
             conversation_id=getattr(getattr(item, "conversation_id", None), "id", None),
+            recipient_role=(
+                "to"
+                if getattr(item, "to_me", None)
+                else "cc"
+                if getattr(item, "cc_me", None)
+                else None
+            ),
         )
 
     def _attachment_metadata(self, attachment: Any) -> Attachment:
@@ -541,6 +581,13 @@ class EmailOperationsMixin(BaseEWSBackend):
             filters["is_read"] = False
         if request.has_attachments is not None:
             filters["has_attachments"] = request.has_attachments
+        if request.recipient_role == "to":
+            filters["to_me"] = True
+        elif request.recipient_role == "cc":
+            # Being in both To and Cc reads as "to" on the summary; keep the
+            # filter consistent with that.
+            filters["cc_me"] = True
+            qs = qs.filter(~Q(to_me=True))
         if filters:
             qs = qs.filter(**filters)
         with self._ews_errors():

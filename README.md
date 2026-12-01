@@ -84,7 +84,7 @@ that never modify the mailbox — they get more concurrency (see
 
 | Tool | Description | Read-only |
 | --- | --- | --- |
-| `list_emails` | List emails in a folder; `include_preview=true` adds a 200-char body preview (downloads full bodies) | ✅ |
+| `list_emails` | List emails in a folder; each row has `recipient_role` (`to`/`cc`/null), filterable with `recipient_role=to\|cc`; `include_preview=true` adds a 200-char body preview (downloads full bodies) | ✅ |
 | `get_email` | Get a full email by id | ✅ |
 | `get_email_mime` | Export a message's raw RFC 822 MIME content, base64-encoded | ✅ |
 | `get_thread` | Get every message of a conversation in order, bodies included | ✅ |
