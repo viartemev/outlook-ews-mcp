@@ -151,7 +151,9 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "list_emails",
-        "List emails in a folder",
+        "List emails in a folder. Each row carries recipient_role ('to', 'cc' or null "
+        "for Bcc/distribution lists); filter with recipient_role='to' for mail sent "
+        "directly to the user, 'cc' for mail where they are only copied",
         list_emails,
         request_model=models.ListEmailsRequest,
         response_model=list[models.EmailSummary],

@@ -145,6 +145,44 @@ def test_list_emails_maps_every_filter(settings) -> None:
     assert merged["datetime_received__lt"].date().isoformat() == "2026-05-01"
 
 
+def test_list_emails_filters_direct_mail_on_the_to_me_flag(settings) -> None:
+    folder = FakeFolder([FakeItem(to_me=True)])
+    backend = _backend(settings, folder=folder)
+
+    result = backend.list_emails(ListEmailsRequest(recipient_role="to"))
+
+    assert {"to_me": True} in folder.filters
+    assert result[0].recipient_role == "to"
+
+
+def test_list_emails_cc_filter_excludes_mail_that_is_also_to_me(settings) -> None:
+    folder = FakeFolder([FakeItem(cc_me=True)])
+    backend = _backend(settings, folder=folder)
+
+    result = backend.list_emails(ListEmailsRequest(recipient_role="cc"))
+
+    assert {"cc_me": True} in folder.filters
+    assert any(not isinstance(f, dict) and "to_me" in str(f) for f in folder.filters)
+    assert result[0].recipient_role == "cc"
+
+
+@pytest.mark.parametrize(
+    ("flags", "role"),
+    [
+        ({"to_me": True, "cc_me": True}, "to"),
+        ({"to_me": False, "cc_me": True}, "cc"),
+        ({"to_me": None, "cc_me": None}, None),
+        ({}, None),
+    ],
+)
+def test_summary_recipient_role_comes_from_delivery_flags(settings, flags, role) -> None:
+    backend = _backend(settings, folder=FakeFolder([FakeItem(**flags)]))
+
+    [summary] = backend.list_emails(ListEmailsRequest())
+
+    assert summary.recipient_role == role
+
+
 @pytest.mark.parametrize("include_preview", [False, True])
 def test_list_emails_downloads_bodies_only_for_a_requested_preview(
     settings, include_preview

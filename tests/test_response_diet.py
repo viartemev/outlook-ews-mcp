@@ -11,6 +11,7 @@ import pytest
 from exchangelib import CalendarItem, Message
 from exchangelib.errors import ErrorItemNotFound, UnauthorizedError
 from exchangelib.ewsdatetime import EWSTimeZone
+from exchangelib.items import MeetingCancellation, MeetingRequest, MeetingResponse
 
 from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
@@ -76,6 +77,15 @@ def test_every_projected_field_name_exists_in_exchangelib(fields, item_type) -> 
     unknown = [name for name in fields if name not in known]
 
     assert unknown == [], f"unknown {item_type.__name__} fields: {unknown}"
+
+
+@pytest.mark.parametrize("item_type", [MeetingRequest, MeetingResponse, MeetingCancellation])
+def test_meeting_items_in_a_mail_folder_know_the_recipient_flags(item_type) -> None:
+    """Invitations share the inbox with messages but are not Message subclasses;
+    projecting to_me/cc_me on a folder holding one must not break the listing."""
+    known = {field.name for field in item_type.FIELDS}
+
+    assert {"to_me", "cc_me"} <= known
 
 
 def test_the_event_projection_excludes_the_body() -> None:
