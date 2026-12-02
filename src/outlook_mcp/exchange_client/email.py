@@ -26,10 +26,10 @@ from exchangelib.fields import InvalidField, InvalidFieldForVersion
 from exchangelib.folders import FolderCollection
 from exchangelib.items import (
     HARD_DELETE,
+    MESSAGE_ITEM_CLASSES,
     MOVE_TO_DELETED_ITEMS,
-    MeetingCancellation,
-    MeetingRequest,
-    MeetingResponse,
+    Item,
+    MeetingMessage,
 )
 from exchangelib.properties import ConversationId, ItemId
 
@@ -138,20 +138,19 @@ def _register(item_cls: type, field_name: str, field_cls: type[ExtendedProperty]
         item_cls.register(field_name, field_cls)  # type: ignore[attr-defined]
 
 
-for _field_name, _field_cls in (
-    ("flag_status", Flag),
-    ("flag_start_date", FlagStartDate),
-    ("flag_due_date", FlagDueDate),
-    ("mcp_submission_id", SubmissionId),
-    ("x_mentions", MentionHeader),
-):
-    _register(Message, _field_name, _field_cls)
+_MAIL_ITEM_TYPES = (*MESSAGE_ITEM_CLASSES, MeetingMessage)
+for _item_cls in _MAIL_ITEM_TYPES:
+    for _field_name, _field_cls in (
+        ("flag_status", Flag),
+        ("flag_start_date", FlagStartDate),
+        ("flag_due_date", FlagDueDate),
+        ("to_me", MessageToMe),
+        ("cc_me", MessageCcMe),
+    ):
+        _register(_item_cls, _field_name, _field_cls)
 
-# Meeting items share the inbox with messages but are not Message subclasses,
-# so a listing projecting these fields needs them registered on every type.
-for _item_cls in (Message, MeetingRequest, MeetingResponse, MeetingCancellation):
-    _register(_item_cls, "to_me", MessageToMe)
-    _register(_item_cls, "cc_me", MessageCcMe)
+_register(Message, "mcp_submission_id", SubmissionId)
+_register(Message, "x_mentions", MentionHeader)
 
 #: PidTagFlagStatus values: None = not flagged, 1 = completed, 2 = flagged.
 _FLAG_STATUS = {"flagged": 2, "complete": 1, "none": None}
@@ -595,7 +594,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         return [self._to_email_summary(item) for item in items]
 
     def get_email(self, request: GetEmailRequest) -> EmailFull:
-        item = self._fetch_item(request.id, expected_type=Message)
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         return self._to_email_full(item, include_headers=request.include_headers)
 
     #: Standard EWS folder class for mail folders; excludes calendar/contacts/tasks
@@ -607,7 +606,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         subject: str | None = None
         anchor: Any = None
         if request.id:
-            anchor = self._fetch_item(request.id, expected_type=Message)
+            anchor = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
             conversation_id = getattr(getattr(anchor, "conversation_id", None), "id", None)
             subject = anchor.subject or ""
 
@@ -664,7 +663,8 @@ class EmailOperationsMixin(BaseEWSBackend):
                     continue
                 if isinstance(result, Exception):
                     raise result
-                fetched[result.id] = result
+                if not isinstance(result, Item) or isinstance(result, _MAIL_ITEM_TYPES):
+                    fetched[result.id] = result
         full_items = []
         for item in selected:
             if item is anchor:
@@ -836,9 +836,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             return ActionResult(id=draft.id, status="draft")
 
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
-        # Meeting invites arrive as IPM.Schedule.Meeting.* (MeetingRequest, not
-        # Message); EWS ForwardItem handles them natively, so accept both here.
-        item = self._fetch_item(request.id, expected_type=(Message, MeetingRequest))
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         with self._ews_errors(item_id=request.id):
             response = item.create_forward(
                 subject=forward_subject(item.subject),
@@ -862,7 +860,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         return SendResult(id=None, status="submitted")
 
     def move_email(self, request: FolderActionRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         destination = self._resolve_folder(request.folder)
         with self._ews_errors(item_id=request.id):
             # item.move() returns None and mutates item.id/changekey in place.
@@ -870,7 +868,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             return ActionResult(id=item.id or request.id, status="moved", new_folder=request.folder)
 
     def copy_email(self, request: FolderActionRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         destination = self._resolve_folder(request.folder)
         with self._ews_errors(item_id=request.id):
             # item.copy() returns an (id, changekey) tuple for the new item, unlike item.move().
@@ -885,7 +883,7 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def delete_email(self, request: DeleteEmailRequest) -> ActionResult:
         item = self._fetch_item(
-            request.id, expected_type=Message, only_fields=("parent_folder_id",)
+            request.id, expected_type=_MAIL_ITEM_TYPES, only_fields=("parent_folder_id",)
         )
         with self._ews_errors(item_id=request.id):
             if request.hard_delete:
@@ -895,7 +893,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             return ActionResult(id=request.id, status="deleted")
 
     def mark_email(self, request: MarkEmailRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         updated_fields: list[str] = []
         save_fields: list[str] = []
         if request.read is not None:
@@ -1009,7 +1007,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         )
 
     def categorize_email(self, request: CategorizeEmailRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         current = list(getattr(item, "categories", None) or [])
         if request.mode == "set":
             updated = _dedupe_categories(request.categories)
@@ -1315,7 +1313,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                 "attachment file does not exist",
                 details=[{"field": "path", "reason": f"no such file: {path}"}],
             )
-        item = self._fetch_item(request.email_id, expected_type=Message)
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         with self._ews_errors(item_id=request.email_id):
             # Same fd-validated read path as outgoing mail, so a FIFO or a file
             # swapped after the stat gets rejected here too.
@@ -1323,7 +1321,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])
 
     def delete_attachment(self, request: DeleteAttachmentRequest) -> ActionResult:
-        item = self._fetch_item(request.email_id, expected_type=Message)
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         for attachment in getattr(item, "attachments", None) or []:
             attachment_id = getattr(getattr(attachment, "attachment_id", None), "id", None)
             if attachment_id == request.attachment_id:
@@ -1338,7 +1336,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         max_size = self.settings.email_mime_max_size_mb * 1024 * 1024
         metadata = self._fetch_item(
             request.id,
-            expected_type=Message,
+            expected_type=_MAIL_ITEM_TYPES,
             only_fields=("subject", "size"),
         )
         declared_size = getattr(metadata, "size", None)
@@ -1353,7 +1351,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         # not guaranteed to equal the RFC 822 representation byte-for-byte.
         item = self._fetch_item(
             request.id,
-            expected_type=Message,
+            expected_type=_MAIL_ITEM_TYPES,
             only_fields=("subject", "mime_content"),
         )
         with self._ews_errors(item_id=request.id):
@@ -1379,7 +1377,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         )
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
-        item = self._fetch_item(request.email_id, expected_type=Message)
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         target_dir = Path(request.save_path) if request.save_path else Path(tempfile.gettempdir())
         directory_fd, target_dir = self._open_download_directory(
             target_dir, confined=request.save_path is not None

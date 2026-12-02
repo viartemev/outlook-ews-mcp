@@ -11,7 +11,7 @@ import pytest
 from exchangelib import CalendarItem, Message
 from exchangelib.errors import ErrorItemNotFound, UnauthorizedError
 from exchangelib.ewsdatetime import EWSTimeZone
-from exchangelib.items import MeetingCancellation, MeetingRequest, MeetingResponse
+from exchangelib.items import MeetingCancellation, MeetingMessage, MeetingRequest, MeetingResponse
 
 from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
@@ -79,7 +79,9 @@ def test_every_projected_field_name_exists_in_exchangelib(fields, item_type) -> 
     assert unknown == [], f"unknown {item_type.__name__} fields: {unknown}"
 
 
-@pytest.mark.parametrize("item_type", [MeetingRequest, MeetingResponse, MeetingCancellation])
+@pytest.mark.parametrize(
+    "item_type", [MeetingRequest, MeetingResponse, MeetingCancellation, MeetingMessage]
+)
 def test_meeting_items_in_a_mail_folder_know_the_recipient_flags(item_type) -> None:
     """Invitations share the inbox with messages but are not Message subclasses;
     projecting to_me/cc_me on a folder holding one must not break the listing."""
@@ -151,6 +153,19 @@ def _mail_backend(settings, item) -> EWSExchangeBackend:
         fetch=lambda **kwargs: iter([item]),
     )
     return backend
+
+
+@pytest.mark.parametrize(
+    "item_type", [MeetingRequest, MeetingResponse, MeetingCancellation, MeetingMessage]
+)
+def test_mail_fetch_supports_real_meeting_items(settings, item_type) -> None:
+    meeting = item_type(id="meeting", subject="Planning", to_me=True, text_body="Agenda")
+    backend = _mail_backend(settings, meeting)
+
+    email = backend.get_email(GetEmailRequest(id="meeting"))
+    assert email.subject == "Planning"
+    assert email.body_text == "Agenda"
+    assert email.recipient_role == "to"
 
 
 def test_get_email_omits_headers_unless_asked(settings) -> None:
