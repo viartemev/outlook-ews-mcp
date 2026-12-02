@@ -19,15 +19,14 @@ import outlook_mcp.exchange_client.contacts as contacts_module
 from outlook_mcp.errors import APIError, NotFoundError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
+    BulkDeleteEventsRequest,
+    BulkRespondToInvitesRequest,
     CreateContactRequest,
     CreateEventRequest,
     DeleteContactRequest,
-    DeleteEventRequest,
     GetContactRequest,
-    GetEmailRequest,
     ListEventsRequest,
     RecurrencePattern,
-    RespondToInviteRequest,
     SearchContactsRequest,
     UpdateContactRequest,
     UpdateEventRequest,
@@ -64,7 +63,7 @@ def test_fetch_item_maps_a_transport_failure(settings) -> None:
     backend = _backend(settings, fetch=_raising_fetch(UnauthorizedError("bad creds")))
 
     with pytest.raises(APIError) as excinfo:
-        backend.get_email(GetEmailRequest(id="email-1"))
+        backend._fetch_item("email-1")
 
     assert excinfo.value.code == "auth_failed"
 
@@ -73,7 +72,7 @@ def test_fetch_item_reports_an_empty_fetch_as_not_found(settings) -> None:
     backend = _backend(settings, fetch=lambda **kwargs: iter([]))
 
     with pytest.raises(NotFoundError):
-        backend.get_email(GetEmailRequest(id="email-1"))
+        backend._fetch_item("email-1")
 
 
 def test_resolve_folder_root_value_returns_root(settings, monkeypatch) -> None:
@@ -394,8 +393,9 @@ def test_delete_event_maps_a_failure(settings) -> None:
     item.delete = lambda **kwargs: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
     backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
 
-    with pytest.raises(APIError):
-        backend.delete_event(DeleteEventRequest(id="event-1", notify_attendees=False))
+    result = backend.delete_events(BulkDeleteEventsRequest(ids=["event-1"], notify_attendees=False))
+
+    assert result.failed[0].error == "permission_denied"
 
 
 @pytest.mark.parametrize(
@@ -409,10 +409,12 @@ def test_respond_to_invite_calls_the_matching_method(settings, response, method_
         setattr(item, name, lambda body=None, _n=name: calls.append(_n))
     backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
 
-    result = backend.respond_to_invite(RespondToInviteRequest(id="event-1", response=response))
+    result = backend.respond_to_invites(
+        BulkRespondToInvitesRequest(ids=["event-1"], response=response)
+    )
 
     assert calls == [method_name]
-    assert result.status == response
+    assert [item.id for item in result.succeeded] == ["event-1"]
 
 
 def test_respond_to_invite_maps_a_failure(settings) -> None:
@@ -420,8 +422,11 @@ def test_respond_to_invite_maps_a_failure(settings) -> None:
     item.accept = lambda body=None: (_ for _ in ()).throw(ErrorAccessDenied("nope"))
     backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
 
-    with pytest.raises(APIError):
-        backend.respond_to_invite(RespondToInviteRequest(id="event-1", response="accept"))
+    result = backend.respond_to_invites(
+        BulkRespondToInvitesRequest(ids=["event-1"], response="accept")
+    )
+
+    assert result.failed[0].error == "permission_denied"
 
 
 def test_get_my_availability_maps_a_listing_failure(settings) -> None:

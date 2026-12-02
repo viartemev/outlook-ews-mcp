@@ -84,24 +84,18 @@ that never modify the mailbox — they get more concurrency (see
 
 | Tool | Description | Read-only |
 | --- | --- | --- |
-| `list_emails` | List emails in a folder; each row has `recipient_role` (`to`/`cc`/null), filterable with `recipient_role=to\|cc`; `include_preview=true` adds a 200-char body preview (downloads full bodies) | ✅ |
-| `get_email` | Get a full email by id | ✅ |
+| `get_emails` | Read one or more email IDs in order, with per-item failures | ✅ |
 | `get_email_mime` | Export a message's raw RFC 822 MIME content, base64-encoded | ✅ |
 | `get_thread` | Get every message of a conversation in order, bodies included | ✅ |
-| `search_emails` | Search by substring (subject/body/sender) or server-side Advanced Query Syntax; `include_preview` as in `list_emails` | ✅ |
+| `search_emails` | List or search mail. Defaults to Inbox; use `folder: all` or `*` for all mail folders | ✅ |
 | `send_email` | Send a new email; `from_mailbox` sends from a shared mailbox (needs Send As) | |
 | `reply_email` | Reply to an email | |
 | `forward_email` | Forward an email | |
-| `move_email` | Move an email to another folder | |
-| `copy_email` | Copy an email to another folder | |
-| `move_emails` | Bulk move, with per-item results — one bad id doesn't fail the rest | |
-| `copy_emails` | Bulk copy, with per-item results | |
-| `delete_emails` | Bulk delete, with per-item results (soft-deletes unless `hard_delete`) | |
-| `delete_email` | Delete an email | |
-| `mark_email` | Update read state, importance, or the follow-up flag | |
-| `categorize_email` | Set, add, or remove Outlook categories (the coloured labels) | |
-| `mark_emails` | Bulk version of `mark_email`, with per-item results | |
-| `categorize_emails` | Bulk version of `categorize_email`, with per-item results | |
+| `move_emails` | Move one or more email IDs, with per-item results and new IDs | |
+| `copy_emails` | Copy one or more email IDs, with per-item results | |
+| `delete_emails` | Delete one or more email IDs, with per-item results (soft-deletes unless `hard_delete`) | |
+| `mark_emails` | Set read state, importance or follow-up flag for one or more email IDs | |
+| `categorize_emails` | Set, add or remove Outlook categories for one or more email IDs | |
 | `list_categories` | List categories in use with counts, sampled from recent messages (not the mailbox master category list) | ✅ |
 | `list_folders` | List mailbox folders | ✅ |
 | `create_folder` | Create a mailbox folder | |
@@ -115,6 +109,41 @@ that never modify the mailbox — they get more concurrency (see
 | `delete_attachment` | Remove one attachment from a message by id | |
 | `get_attachment` | Save an attachment to disk | |
 
+For a short digest of mail addressed directly to the mailbox owner, start with
+`search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave
+`since` and `before` unset to cover any date. Use `preview_chars: 300–500` if
+subjects are unclear, then call `get_emails(ids=[...], unique_body=True)` with
+only the selected IDs. `recipient_role: "cc"` selects Cc-only mail. These
+Exchange delivery flags apply to the mailbox owner and exclude distribution-list
+delivery. Browse pages with `limit` and `offset`.
+
+Use `query` for substring search or `aqs` for Advanced Query Syntax. Structured
+filters include exact `category` membership, a case-insensitive substring in
+the To display names (`to_name`), `importance`, `is_read`, and `flag_status`
+(`flagged`, `complete`, or `none`). Use AQS without `query` or any active
+structured filter.
+
+Previews use the EWS `unique_body`, convert HTML to plain text, and fall back
+to the full text if the unique body is unavailable. The page carries up to
+12,000 preview characters. `get_emails` accepts up to 50 IDs and defaults to
+plain text without headers. Opt in with `include_html` or `include_headers`.
+Text and HTML share a 100,000-character batch budget in input order. Each
+message's `truncated` flag indicates a cut by the batch or per-body limit.
+
+#### Migrating email and calendar tools
+
+| Previous tool | Replacement | Caller changes |
+| --- | --- | --- |
+| `list_emails` | `search_emails` | Omit `query` and `aqs`. Replace `include_preview: true` with `preview_chars: 200`. |
+| `get_email` | `get_emails` | Pass `ids: [id]` and read `emails` and `failed`. Opt in to `include_html` if needed. |
+| `move_email`, `copy_email`, `delete_email`, `mark_email`, `categorize_email` | `move_emails`, `copy_emails`, `delete_emails`, `mark_emails`, `categorize_emails` | Pass `ids: [id]` and read `succeeded` and `failed`. |
+| `delete_event` | `delete_events` | Pass `ids: [id]` and read `succeeded` and `failed`. |
+| `respond_to_invite` | `respond_to_invites` | Pass `ids: [id]` and read `succeeded` and `failed`. |
+
+`search_emails` now defaults to Inbox. Pass `folder: "all"` for the previous
+mailbox-wide scope, or `"*"` as an alias. Use `preview_chars` (0–500) in place
+of `include_preview`. AQS cannot be combined with active structured filters.
+
 ### Calendar
 
 | Tool | Description | Read-only |
@@ -123,11 +152,9 @@ that never modify the mailbox — they get more concurrency (see
 | `get_event` | Get a calendar event by id; pass `mailbox` for a colleague's calendar | ✅ |
 | `create_event` | Create a calendar event | |
 | `update_event` | Update a calendar event | |
-| `delete_event` | Delete a calendar event | |
-| `respond_to_invite` | Accept, decline, or tentatively respond to an invite | |
 | `find_free_slots` | Find open meeting time slots | ✅ |
-| `delete_events` | Bulk delete events, with per-item results | |
-| `respond_to_invites` | Bulk respond to invites, with per-item results | |
+| `delete_events` | Delete one or more event IDs, with per-item results | |
+| `respond_to_invites` | Respond to one or more invite IDs, with per-item results | |
 | `get_my_availability` | Get free/busy slots; pass `mailbox` for a colleague's calendar | ✅ |
 | `list_calendars` | List calendars | ✅ |
 | `list_room_lists` | List Room Finder room lists (groups of meeting rooms) | ✅ |
@@ -241,7 +268,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 | `EXCHANGE_ATTACHMENT_MAX_COUNT` | `10` | Max attachments on a single send/reply/forward/create_draft call (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB` | `25` | Max combined attachment size on a single call (1–500) |
 | `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`save_path`; set to an absolute directory to allow paths inside it |
-| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Cap on `get_email`'s `body_text`/`body_html` (1,000–5,000,000); longer bodies are truncated with `truncated: true` |
+| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); `get_emails` also applies its batch budget |
 | `EXCHANGE_EMAIL_MIME_MAX_SIZE_MB` | `25` | Cap on raw MIME export size before base64 expansion (1–100) |
 | `EXCHANGE_SIGNATURE_TEXT` | unset | Appended to outgoing text bodies and replies/forwards. No EWS signature API exists, so this is configuration, not the mailbox's Outlook signature |
 | `EXCHANGE_SIGNATURE_HTML` | unset | Appended to outgoing HTML bodies. Same caveat as above; no cross-conversion between the two. Either can be skipped per call with `include_signature: false` |
@@ -260,8 +287,8 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
   1000); event ranges are capped at 366 days and free-slot ranges at 31 days, so broad
   queries can't produce unbounded EWS or MCP responses.
 - Listings stay lean by design: email summaries carry the sender but not recipient lists
-  (`get_email` has them), `list_events` returns events without bodies (`get_event` has
-  them), and `get_email` returns RFC-822 headers only with `include_headers: true`.
+  (`get_emails` has them), `list_events` returns events without bodies (`get_event` has
+  them), and `get_emails` returns RFC-822 headers only with `include_headers: true`.
 - Direct sends report `submitted`, not recipient delivery. `send_draft` looks up the
   sent copy and returns its new ID when confirmed; it never echoes the invalidated draft ID.
 - Attachment metadata includes `downloadable`; embedded Exchange item attachments have

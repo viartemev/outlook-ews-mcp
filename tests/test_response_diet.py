@@ -1,6 +1,6 @@
 """The response-diet guarantees: listings fetch and return only what a listing
 needs, and the heavy parts (bodies, recipient lists, RFC-822 headers) stay on
-the single-item tools that were explicitly asked for them."""
+the read tools that were explicitly asked for them."""
 
 from __future__ import annotations
 
@@ -8,20 +8,25 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from exchangelib import CalendarItem, Message
+from exchangelib import CalendarItem, Contact, HTMLBody, Message
 from exchangelib.errors import ErrorItemNotFound, UnauthorizedError
 from exchangelib.ewsdatetime import EWSTimeZone
-from exchangelib.items import MeetingCancellation, MeetingRequest, MeetingResponse
+from exchangelib.items import MeetingCancellation, MeetingMessage, MeetingRequest, MeetingResponse
+from exchangelib.properties import MessageHeader
+from exchangelib.version import EXCHANGE_2010, Version
 
 from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.exchange_client.calendar import _EVENT_SUMMARY_FIELDS
-from outlook_mcp.exchange_client.email import _EMAIL_SUMMARY_FIELDS, _THREAD_CANDIDATE_FIELDS
+from outlook_mcp.exchange_client.email import (
+    _EMAIL_SUMMARY_FIELDS,
+    _MAIL_ITEM_TYPES,
+    _THREAD_CANDIDATE_FIELDS,
+)
 from outlook_mcp.models import (
-    DeleteEmailRequest,
     EmailFull,
     EmailSummary,
-    GetEmailRequest,
+    GetEmailsRequest,
     GetEventRequest,
     ListEventsRequest,
 )
@@ -79,7 +84,9 @@ def test_every_projected_field_name_exists_in_exchangelib(fields, item_type) -> 
     assert unknown == [], f"unknown {item_type.__name__} fields: {unknown}"
 
 
-@pytest.mark.parametrize("item_type", [MeetingRequest, MeetingResponse, MeetingCancellation])
+@pytest.mark.parametrize(
+    "item_type", [MeetingRequest, MeetingResponse, MeetingCancellation, MeetingMessage]
+)
 def test_meeting_items_in_a_mail_folder_know_the_recipient_flags(item_type) -> None:
     """Invitations share the inbox with messages but are not Message subclasses;
     projecting to_me/cc_me on a folder holding one must not break the listing."""
@@ -133,40 +140,170 @@ def test_recipient_lists_live_on_the_full_email_not_the_summary() -> None:
     assert "to_recipients" not in _EMAIL_SUMMARY_FIELDS
 
 
-def _mail_item(**kwargs):
-    kwargs.setdefault("id", "email-1")
-    kwargs.setdefault("subject", "Hello")
-    kwargs.setdefault("datetime_received", datetime(2026, 4, 7, 10, 0, tzinfo=UTC))
-    kwargs.setdefault("author", SimpleNamespace(email_address="a@example.com", name="A"))
-    kwargs.setdefault("to_recipients", [])
-    kwargs.setdefault("attachments", [])
-    kwargs.setdefault("headers", [SimpleNamespace(name="X-Test", value="1")])
-    return SimpleNamespace(**kwargs)
-
-
-def _mail_backend(settings, item) -> EWSExchangeBackend:
+def _mail_backend(settings, items):
     backend = EWSExchangeBackend(settings)
-    backend._account = SimpleNamespace(
-        default_timezone=EWSTimeZone("UTC"),
-        fetch=lambda **kwargs: iter([item]),
+    fetches = []
+
+    def fetch(**kwargs):
+        fetches.append(kwargs)
+        return iter(items)
+
+    backend._account = SimpleNamespace(default_timezone=EWSTimeZone("UTC"), fetch=fetch)
+    return backend, fetches
+
+
+@pytest.mark.parametrize(
+    "item_type", [MeetingRequest, MeetingResponse, MeetingCancellation, MeetingMessage]
+)
+def test_mail_fetch_supports_real_meeting_items(settings, item_type) -> None:
+    meeting = item_type(id="meeting", subject="Planning", to_me=True, text_body="Agenda")
+    backend, _ = _mail_backend(settings, [meeting])
+
+    assert backend._fetch_item("meeting", expected_type=_MAIL_ITEM_TYPES) is meeting
+    [email] = backend.get_emails(GetEmailsRequest(ids=["meeting"])).emails
+    assert email.subject == "Planning"
+    assert email.body_text == "Agenda"
+    assert email.recipient_role == "to"
+
+
+def test_get_emails_uses_one_batch_and_keeps_good_items_in_input_order(settings) -> None:
+    items = [
+        MeetingResponse(id="z", text_body="Yes"),
+        ErrorItemNotFound("deleted"),
+        CalendarItem(id="calendar"),
+        Message(id="a", text_body="Hi"),
+        Contact(id="contact"),
+    ]
+    backend, calls = _mail_backend(settings, items)
+    ids = ["z", "deleted", "calendar", "a", "contact"]
+
+    result = backend.get_emails(GetEmailsRequest(ids=ids))
+
+    [call] = calls
+    assert [item_id.id for item_id in call["ids"]] == ids
+    assert [email.id for email in result.emails] == ["z", "a"]
+    assert [(item.id, item.error) for item in result.failed] == [
+        ("deleted", "not_found"),
+        ("calendar", "not_found"),
+        ("contact", "not_found"),
+    ]
+
+
+def test_get_emails_missing_response_is_not_found(settings) -> None:
+    backend, _ = _mail_backend(settings, [])
+
+    result = backend.get_emails(GetEmailsRequest(ids=["gone"]))
+
+    assert result.emails == []
+    assert [(item.id, item.error) for item in result.failed] == [("gone", "not_found")]
+
+
+@pytest.mark.parametrize("include_extra", [False, True])
+def test_get_emails_only_requests_html_and_headers_when_asked(settings, include_extra) -> None:
+    mail = Message(
+        id="msg",
+        text_body="Body",
+        body=HTMLBody("<p>Body</p>"),
+        headers=[MessageHeader(name="X-Test", value="1")],
     )
-    return backend
+    backend, calls = _mail_backend(settings, [mail])
+
+    [email] = backend.get_emails(
+        GetEmailsRequest(ids=["msg"], include_html=include_extra, include_headers=include_extra)
+    ).emails
+
+    [call] = calls
+    assert ("headers" in call["only_fields"]) is include_extra
+    assert ("body" in call["only_fields"]) is include_extra
+    assert "unique_body" not in call["only_fields"]
+    assert email.body_text == "Body"
+    assert email.body_html == ("<p>Body</p>" if include_extra else None)
+    assert email.headers == ({"X-Test": "1"} if include_extra else {})
 
 
-def test_get_email_omits_headers_unless_asked(settings) -> None:
-    backend = _mail_backend(settings, _mail_item(text_body="Body"))
+def test_get_emails_converts_html_unique_body_and_truncates(settings) -> None:
+    unique = HTMLBody(
+        "<head><title>Hidden</title></head><style>.x {}</style><script>hidden</script>"
+        "<div>Hello &amp; hi<br>Now</div><table><tr><td>First</td><td>Second</td></tr></table>"
+        + "x"
+        * 200
+    )
+    mail = Message(
+        id="msg",
+        text_body="quoted history",
+        body=HTMLBody("<p>Quoted history</p>"),
+        unique_body=unique,
+    )
+    backend, calls = _mail_backend(settings, [mail])
 
-    result = backend.get_email(GetEmailRequest(id="email-1"))
+    [email] = backend.get_emails(
+        GetEmailsRequest(ids=["msg"], unique_body=True, include_html=True, max_body_chars=100)
+    ).emails
 
-    assert result.headers == {}
+    assert "unique_body" in calls[0]["only_fields"]
+    assert email.body_text == ("Hello & hi\nNow\nFirst Second\n" + "x" * 200)[:100]
+    assert email.body_html == unique[:100]
+    assert email.truncated
 
 
-def test_get_email_returns_headers_on_explicit_request(settings) -> None:
-    backend = _mail_backend(settings, _mail_item(text_body="Body"))
+def test_get_emails_omits_outlook_comments_and_invisible_preheader_padding(settings) -> None:
+    html = HTMLBody(
+        "<style>template CSS</style><script>hidden script</script>"
+        "<!-- template comment --><!--[if mso]><p>hidden Word text</p><![endif]-->"
+        "<div>Просим учесть информацию.</div><div>&zwnj; &zwnj; &nbsp; &zwnj;</div>"
+        "<p>1 декабря<br>20:00</p><table><tr><td>Первое<td>Второе</tr></table>"
+        "<div>👩\u200d💻</div>"
+    )
+    backend, _ = _mail_backend(settings, [Message(id="msg", unique_body=html)])
 
-    result = backend.get_email(GetEmailRequest(id="email-1", include_headers=True))
+    [email] = backend.get_emails(GetEmailsRequest(ids=["msg"], unique_body=True)).emails
 
-    assert result.headers == {"X-Test": "1"}
+    assert (
+        email.body_text == "Просим учесть информацию.\n1 декабря\n20:00\nПервое Второе\n👩\u200d💻"
+    )
+
+
+def test_get_emails_uses_full_text_when_unique_body_is_missing(settings) -> None:
+    mail = MeetingCancellation(id="msg", text_body="Cancelled")
+    backend, _ = _mail_backend(settings, [mail])
+
+    [email] = backend.get_emails(GetEmailsRequest(ids=["msg"], unique_body=True)).emails
+
+    assert email.body_text == "Cancelled"
+    assert email.body_html is None
+    assert not email.truncated
+
+
+def test_get_emails_uses_body_on_exchange_without_text_body(settings) -> None:
+    mail = MeetingRequest(id="msg", body=HTMLBody("<p>Agenda</p>"))
+    backend, calls = _mail_backend(settings, [mail])
+    backend._account.version = Version(build=EXCHANGE_2010)
+
+    [email] = backend.get_emails(GetEmailsRequest(ids=["msg"], unique_body=True)).emails
+
+    assert "text_body" not in calls[0]["only_fields"]
+    assert "body" in calls[0]["only_fields"]
+    assert email.body_text == "Agenda"
+    assert email.body_html is None
+
+
+def test_get_emails_caps_total_text_and_html(settings) -> None:
+    mail = Message(id="a", text_body="я" * 40_000, body=HTMLBody("<p>" + "я" * 40_000))
+    later = MeetingMessage(id="b", text_body="ю" * 30_000)
+    last = Message(id="c", text_body="Новый текст")
+    backend, _ = _mail_backend(settings, [mail, later, last])
+
+    first, second, third = backend.get_emails(
+        GetEmailsRequest(ids=["a", "b", "c"], include_html=True, max_body_chars=60_000)
+    ).emails
+
+    assert len(first.body_text) == 40_000
+    assert len(first.body_html) == 40_003
+    assert not first.truncated
+    assert len(second.body_text) == 19_997
+    assert second.truncated
+    assert third.body_text == ""
+    assert third.truncated
 
 
 # --- the two-phase thread fetch ------------------------------------------------
@@ -231,26 +368,6 @@ def test_fetch_thread_bodies_surfaces_any_other_error(settings) -> None:
         backend._fetch_thread_bodies([_thin("email-1", 8)], anchor=None)
 
     assert excinfo.value.code == "auth_failed"
-
-
-# --- projected single-item fetches for mutations --------------------------------
-
-
-def test_delete_email_fetches_only_the_folder_field(settings) -> None:
-    """delete only invokes a method on the item; downloading the full body and
-    attachment metadata first was pure wire cost."""
-    captured: dict = {}
-
-    def fetch(**kwargs):
-        captured.update(kwargs)
-        return iter([SimpleNamespace(id="email-1", move_to_trash=lambda: None)])
-
-    backend = EWSExchangeBackend(settings)
-    backend._account = SimpleNamespace(fetch=fetch)
-
-    backend.delete_email(DeleteEmailRequest(id="email-1"))
-
-    assert captured["only_fields"] == ["parent_folder_id"]
 
 
 def test_fetch_thread_bodies_skips_the_fetch_when_only_the_anchor_survived(settings) -> None:

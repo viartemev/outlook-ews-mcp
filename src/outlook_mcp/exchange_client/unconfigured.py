@@ -18,7 +18,6 @@ from ..models import (
     BulkResult,
     CalendarEvent,
     CalendarInfo,
-    CategorizeEmailRequest,
     CategoryUsage,
     ContactFull,
     ContactSummary,
@@ -31,38 +30,32 @@ from ..models import (
     DelegateInfo,
     DeleteAttachmentRequest,
     DeleteContactRequest,
-    DeleteEmailRequest,
-    DeleteEventRequest,
     DeleteFolderRequest,
     DeleteInboxRuleRequest,
     DraftEmailRequest,
-    EmailFull,
     EmailMimeResult,
     EmailSummary,
     FindFreeSlotsRequest,
-    FolderActionRequest,
     FolderInfo,
     ForwardEmailRequest,
     FreeSlot,
     GetAttachmentRequest,
     GetContactRequest,
     GetEmailMimeRequest,
-    GetEmailRequest,
+    GetEmailsRequest,
+    GetEmailsResult,
     GetEventRequest,
     GetThreadRequest,
     InboxRule,
     ListCategoriesRequest,
-    ListEmailsRequest,
     ListEventsRequest,
     ListFoldersRequest,
     ListRoomsRequest,
     MailboxInfo,
-    MarkEmailRequest,
     OutOfOfficeSettings,
     PingResult,
     RenameFolderRequest,
     ReplyEmailRequest,
-    RespondToInviteRequest,
     RoomInfo,
     RoomListInfo,
     SearchContactsRequest,
@@ -114,10 +107,7 @@ class UnconfiguredExchangeBackend:
     def set_out_of_office(self, request: OutOfOfficeSettings) -> OutOfOfficeSettings:
         self._raise()
 
-    def list_emails(self, request: ListEmailsRequest) -> list[EmailSummary]:
-        self._raise()
-
-    def get_email(self, request: GetEmailRequest) -> EmailFull:
+    def get_emails(self, request: GetEmailsRequest) -> GetEmailsResult:
         self._raise()
 
     def send_email(self, request: SendEmailRequest) -> SendResult:
@@ -135,18 +125,6 @@ class UnconfiguredExchangeBackend:
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
         self._raise()
 
-    def move_email(self, request: FolderActionRequest) -> ActionResult:
-        self._raise()
-
-    def copy_email(self, request: FolderActionRequest) -> ActionResult:
-        self._raise()
-
-    def delete_email(self, request: DeleteEmailRequest) -> ActionResult:
-        self._raise()
-
-    def mark_email(self, request: MarkEmailRequest) -> ActionResult:
-        self._raise()
-
     def move_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         self._raise()
 
@@ -160,9 +138,6 @@ class UnconfiguredExchangeBackend:
         self._raise()
 
     def categorize_emails(self, request: BulkCategorizeEmailsRequest) -> BulkResult:
-        self._raise()
-
-    def categorize_email(self, request: CategorizeEmailRequest) -> ActionResult:
         self._raise()
 
     def list_categories(self, request: ListCategoriesRequest) -> list[CategoryUsage]:
@@ -214,12 +189,6 @@ class UnconfiguredExchangeBackend:
         self._raise()
 
     def update_event(self, request: UpdateEventRequest) -> ActionResult:
-        self._raise()
-
-    def delete_event(self, request: DeleteEventRequest) -> ActionResult:
-        self._raise()
-
-    def respond_to_invite(self, request: RespondToInviteRequest) -> ActionResult:
         self._raise()
 
     def find_free_slots(self, request: FindFreeSlotsRequest) -> list[FreeSlot]:

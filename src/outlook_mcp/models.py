@@ -99,7 +99,7 @@ class EmailFull(EmailSummary):
     body_text: str = ""
     body_html: str | None = None
     attachments: list[Attachment] = Field(default_factory=list)
-    #: Populated only when GetEmailRequest.include_headers is set.
+    #: Populated only when GetEmailsRequest.include_headers is set.
     headers: dict[str, str] = Field(default_factory=dict)
     truncated: bool = False
 
@@ -176,29 +176,22 @@ class RecurrencePattern(ExchangeModel):
         return self
 
 
-class ListEmailsRequest(ExchangeModel):
-    folder: str = "inbox"
-    limit: int = Field(default=20, ge=1, le=100)
-    offset: int = Field(default=0, ge=0)
-    from_address: EmailStr | None = None
-    subject: str | None = None
-    since: date | None = None
-    before: date | None = None
-    unread_only: bool = False
-    has_attachments: bool | None = None
-    #: Only messages where the mailbox owner is directly in To ("to") or only
-    #: in Cc ("cc"); see EmailSummary.recipient_role.
-    recipient_role: Literal["to", "cc"] | None = None
-    #: Fill `preview` with the first 200 characters of each body. Off by default:
-    #: EWS can only return whole bodies, so this downloads every listed message
-    #: in full.
-    include_preview: bool = False
-
-
-class GetEmailRequest(ExchangeModel):
-    id: str
-    #: Full RFC-822 headers (Received chains, DKIM, X-*) are routinely larger
-    #: than the body itself; they are returned only on explicit request.
+class GetEmailsRequest(ExchangeModel):
+    ids: list[str] = Field(min_length=1, max_length=50)
+    include_html: bool = False
+    unique_body: bool = Field(
+        default=False,
+        description="Use the new content of each message, falling back to its full text.",
+    )
+    max_body_chars: int | None = Field(
+        default=None,
+        ge=100,
+        le=200_000,
+        description=(
+            "Per-body character limit. Defaults to EXCHANGE_EMAIL_BODY_MAX_CHARS. "
+            "Text and HTML share a 100,000-character batch budget."
+        ),
+    )
     include_headers: bool = False
 
 
@@ -272,39 +265,6 @@ class ForwardEmailRequest(ExchangeModel):
     include_signature: bool = True
 
 
-class FolderActionRequest(ExchangeModel):
-    id: str
-    folder: str = Field(min_length=1)
-
-
-class DeleteEmailRequest(ExchangeModel):
-    id: str
-    hard_delete: bool = False
-
-
-class MarkEmailRequest(ExchangeModel):
-    id: str
-    read: bool | None = None
-    flag: Literal["flagged", "complete", "none"] | None = None
-    importance: Literal["low", "normal", "high"] | None = None
-    flag_start_date: datetime | None = None
-    flag_due_date: datetime | None = None
-
-    @model_validator(mode="after")
-    def validate_flag_dates(self) -> MarkEmailRequest:
-        if (
-            self.flag_start_date is not None
-            and self.flag_due_date is not None
-            and self.flag_due_date < self.flag_start_date
-        ):
-            raise ValueError("flag_due_date must not be earlier than flag_start_date")
-        if self.flag == "none" and (
-            self.flag_start_date is not None or self.flag_due_date is not None
-        ):
-            raise ValueError("flag dates cannot be combined with flag='none'")
-        return self
-
-
 class InboxRuleConditions(ExchangeModel):
     #: Lenient on purpose: the server reports whatever a rule was created with,
     #: including X.500 distinguished names for internal senders. Read paths must
@@ -328,7 +288,7 @@ class InboxRuleConditions(ExchangeModel):
 
 
 class InboxRuleActions(ExchangeModel):
-    #: Folder name, path or id, resolved the same way move_email resolves it.
+    #: Folder name, path or id, resolved the same way move_emails resolves it.
     move_to_folder: str | None = None
     assign_categories: list[str] = Field(default_factory=list)
     mark_as_read: bool | None = None
@@ -474,24 +434,14 @@ class BulkItemFailure(ExchangeModel):
     message: str
 
 
-class BulkResult(ExchangeModel):
-    succeeded: list[BulkItemResult] = Field(default_factory=list)
+class GetEmailsResult(ExchangeModel):
+    emails: list[EmailFull] = Field(default_factory=list)
     failed: list[BulkItemFailure] = Field(default_factory=list)
 
 
-class CategorizeEmailRequest(ExchangeModel):
-    id: str
-    categories: list[str] = Field(default_factory=list)
-    #: ``set`` with an empty list clears every category on the message.
-    mode: Literal["set", "add", "remove"] = "set"
-
-    @model_validator(mode="after")
-    def validate_categories(self) -> CategorizeEmailRequest:
-        if self.mode in {"add", "remove"} and not self.categories:
-            raise ValueError(f"categories must not be empty when mode is '{self.mode}'")
-        if any(not name.strip() for name in self.categories):
-            raise ValueError("category names must not be blank")
-        return self
+class BulkResult(ExchangeModel):
+    succeeded: list[BulkItemResult] = Field(default_factory=list)
+    failed: list[BulkItemFailure] = Field(default_factory=list)
 
 
 class ListCategoriesRequest(ExchangeModel):
@@ -569,20 +519,67 @@ class SendDraftRequest(ExchangeModel):
 
 
 class SearchEmailsRequest(ExchangeModel):
-    #: Substring match over subject, body and sender.
+    folder: str = Field(
+        default="inbox",
+        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders.",
+    )
     query: str | None = Field(default=None, min_length=1)
-    #: EWS Advanced Query Syntax, e.g. 'from:ivan AND hasattachments:true'.
-    #: Server-side full-text search; needs content indexing enabled on the server.
     aqs: str | None = Field(default=None, min_length=1)
-    folder: str | None = None
+    from_address: EmailStr | None = None
+    subject: str | None = None
+    since: date | None = None
+    before: date | None = None
+    unread_only: bool = False
+    is_read: bool | None = None
+    flag_status: Literal["flagged", "complete", "none"] | None = Field(
+        default=None, description="Outlook follow-up flag status."
+    )
+    category: str | None = Field(
+        default=None, min_length=1, description="Exact name of an assigned Outlook category."
+    )
+    to_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Case-insensitive substring in the To display names.",
+    )
+    importance: Literal["low", "normal", "high"] | None = None
+    has_attachments: bool | None = None
+    recipient_role: Literal["to", "cc"] | None = Field(
+        default=None, description="Mailbox owner directly in To ('to') or only in Cc ('cc')."
+    )
     limit: int = Field(default=20, ge=1, le=100)
-    #: Same as ListEmailsRequest.include_preview.
-    include_preview: bool = False
+    offset: int = Field(default=0, ge=0)
+    preview_chars: int = Field(
+        default=0,
+        ge=0,
+        le=500,
+        description="Characters per preview, up to 12,000 per page. Zero omits body fetching.",
+    )
 
     @model_validator(mode="after")
-    def validate_selector(self) -> SearchEmailsRequest:
-        if bool(self.query) == bool(self.aqs):
-            raise ValueError("exactly one of query or aqs must be provided")
+    def validate_filters(self) -> SearchEmailsRequest:
+        if self.unread_only and self.is_read is True:
+            raise ValueError("unread_only=true cannot be combined with is_read=true")
+        if self.aqs is not None and (
+            self.query is not None
+            or self.from_address is not None
+            or self.subject is not None
+            or self.since is not None
+            or self.before is not None
+            or self.unread_only
+            or self.is_read is not None
+            or self.flag_status is not None
+            or self.category is not None
+            or self.to_name is not None
+            or self.importance is not None
+            or self.has_attachments is not None
+            or self.recipient_role is not None
+        ):
+            raise ValueError(
+                "aqs cannot be combined with query, from_address, subject, since, before, "
+                "unread_only, is_read, flag_status, category, to_name, importance, "
+                "has_attachments or recipient_role"
+            )
         return self
 
 
@@ -749,20 +746,6 @@ class UpdateEventRequest(ExchangeModel):
                 f"an address cannot be both added and removed: {', '.join(sorted(both))}"
             )
         return self
-
-
-class DeleteEventRequest(ExchangeModel):
-    id: str
-    calendar_id: str | None = None
-    notify_attendees: bool = True
-    cancel_message: str | None = None
-
-
-class RespondToInviteRequest(ExchangeModel):
-    id: str
-    calendar_id: str | None = None
-    response: Literal["accept", "tentative", "decline"]
-    message: str | None = None
 
 
 class BulkDeleteEventsRequest(ExchangeModel):

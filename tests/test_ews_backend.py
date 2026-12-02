@@ -36,11 +36,8 @@ from outlook_mcp.models import (
     DeleteContactRequest,
     DeleteFolderRequest,
     FindFreeSlotsRequest,
-    FolderActionRequest,
     ForwardEmailRequest,
     GetContactRequest,
-    GetEmailRequest,
-    ListEmailsRequest,
     RenameFolderRequest,
     ReplyEmailRequest,
     SearchContactsRequest,
@@ -319,7 +316,7 @@ def test_fetch_item_raises_api_error_when_exchange_returns_error(settings) -> No
     backend._account = SimpleNamespace(fetch=fetch)
 
     with pytest.raises(APIError) as excinfo:
-        backend.get_email(GetEmailRequest(id="not-an-ews-id"))
+        backend._fetch_item("not-an-ews-id")
 
     assert excinfo.value.code == "exchange_error"
 
@@ -730,7 +727,7 @@ def test_delete_contact_soft_deletes_by_default(settings) -> None:
 
 
 def test_delete_contact_hard_delete_bypasses_trash(settings) -> None:
-    """Mirrors delete_email's hard_delete option so callers can permanently
+    """Checks the hard_delete option so callers can permanently
     remove a contact instead of just moving it to Deleted Items."""
     backend = EWSExchangeBackend(settings)
     contacts_folder = SimpleNamespace(id="contacts-folder")
@@ -1350,76 +1347,6 @@ def test_attach_files_bounds_read_and_reports_oversize_from_actual_bytes(
     assert "EXCHANGE_ATTACHMENT_MAX_SIZE_MB=1" in excinfo.value.details[0]["reason"]
 
 
-def test_move_email_returns_new_id_mutated_in_place_by_move(settings) -> None:
-    """exchangelib's Item.move() returns None but mutates item.id/changekey in place."""
-    backend = EWSExchangeBackend(settings)
-    account = _fake_account_for_folder_resolution(object())
-
-    class FakeItem:
-        id = "msg-1"
-
-        def move(self, to_folder):
-            assert to_folder is account.inbox
-            self.id = "msg-1-moved"
-
-    def fetch(ids, folder=None):
-        yield FakeItem()
-
-    account.fetch = fetch
-    backend._account = account
-
-    result = backend.move_email(FolderActionRequest(id="msg-1", folder="Inbox"))
-
-    assert result == ActionResult(id="msg-1-moved", status="moved", new_folder="Inbox")
-
-
-def test_copy_email_returns_new_id_from_id_changekey_tuple(settings) -> None:
-    """exchangelib's Item.copy() returns an (id, changekey) tuple, not an object with .id."""
-    backend = EWSExchangeBackend(settings)
-    account = _fake_account_for_folder_resolution(object())
-
-    class FakeItem:
-        id = "msg-1"
-
-        def copy(self, to_folder):
-            assert to_folder is account.inbox
-            return ("msg-1-copy", "changekey-abc")
-
-    def fetch(ids, folder=None):
-        yield FakeItem()
-
-    account.fetch = fetch
-    backend._account = account
-
-    result = backend.copy_email(FolderActionRequest(id="msg-1", folder="Inbox"))
-
-    assert result == ActionResult(
-        id="msg-1", status="copied", new_folder="Inbox", new_id="msg-1-copy"
-    )
-
-
-def test_copy_email_handles_no_result_for_cross_mailbox_copy(settings) -> None:
-    """exchangelib returns None from copy() when to_folder is a public/other-mailbox folder."""
-    backend = EWSExchangeBackend(settings)
-    account = _fake_account_for_folder_resolution(object())
-
-    class FakeItem:
-        id = "msg-1"
-
-        def copy(self, to_folder):
-            return None
-
-    def fetch(ids, folder=None):
-        yield FakeItem()
-
-    account.fetch = fetch
-    backend._account = account
-
-    result = backend.copy_email(FolderActionRequest(id="msg-1", folder="Inbox"))
-
-    assert result == ActionResult(id="msg-1", status="copied", new_folder="Inbox", new_id=None)
-
-
 class _FakeFolder:
     def __init__(self, name: str, id_: str = "folder-1", is_distinguished: bool = False) -> None:
         self.name = name
@@ -1545,7 +1472,7 @@ def _bound_inbox() -> Inbox:
     return Inbox(root=root)
 
 
-def test_list_emails_from_address_filter_uses_author_field_not_a_subfield(settings) -> None:
+def test_search_emails_from_address_filter_uses_author_field_not_a_subfield(settings) -> None:
     """'author' is a MailboxField, not an IndexedField: EWS rejects a '__email_address'
     subfield path with 'Unknown field path', so filtering must target 'author' itself
     (see the __iexact lookup)."""
@@ -1559,24 +1486,25 @@ def test_list_emails_from_address_filter_uses_author_field_not_a_subfield(settin
         def order_by(self, *args):
             return self
 
-        def filter(self, **filters):
-            captured.update(filters)
+        def filter(self, restriction):
+            captured["restriction"] = restriction
             return self
 
         def __getitem__(self, item):
             return []
 
     account = _fake_account_for_folder_resolution(object())
-    account.inbox = SimpleNamespace(all=lambda: FakeQuerySet())
+    account.inbox = FakeQuerySet()
     backend._account = account
 
-    backend.list_emails(ListEmailsRequest(folder="Inbox", from_address="foo@example.com"))
+    backend.search_emails(SearchEmailsRequest(folder="Inbox", from_address="foo@example.com"))
 
-    assert "author__email_address" not in captured
-    assert captured["author__iexact"] == "foo@example.com"
+    assert captured["restriction"] == Q(author__iexact="foo@example.com")
 
     inbox = _bound_inbox()
-    restriction = Restriction(Q(**captured), folders=[inbox], applies_to=Restriction.ITEMS)
+    restriction = Restriction(
+        captured["restriction"], folders=[inbox], applies_to=Restriction.ITEMS
+    )
     xml = restriction.to_xml(version=inbox.account.version)
     assert (
         xml.find(".//{http://schemas.microsoft.com/exchange/services/2006/types}FieldURI").get(
@@ -1584,6 +1512,18 @@ def test_list_emails_from_address_filter_uses_author_field_not_a_subfield(settin
         )
         == "message:From"
     )
+
+
+def test_search_category_serializes_one_category_as_ews_equality(settings) -> None:
+    inbox = _bound_inbox()
+    backend = EWSExchangeBackend(settings)
+    query = backend._mail_restrictions(SearchEmailsRequest(category="На проверке"))
+    restriction = Restriction(query, folders=[inbox], applies_to=Restriction.ITEMS)
+    xml = restriction.to_xml(version=inbox.account.version)
+    ns = {"t": "http://schemas.microsoft.com/exchange/services/2006/types"}
+
+    assert xml.find("t:IsEqualTo/t:FieldURI", ns).get("FieldURI") == "item:Categories"
+    assert xml.find("t:IsEqualTo/t:FieldURIOrConstant/t:Constant", ns).get("Value") == "На проверке"
 
 
 def test_author_email_address_subfield_path_is_rejected_by_ews() -> None:
@@ -1856,18 +1796,8 @@ def test_search_emails_aqs_sends_a_query_string_not_a_restriction(settings) -> N
     assert "icontains" not in str(q)
 
 
-def test_search_emails_requires_exactly_one_of_query_or_aqs() -> None:
-    with pytest.raises(ValueError, match="exactly one of query or aqs"):
-        SearchEmailsRequest(query="hello", aqs="from:ivan")
-
-    with pytest.raises(ValueError, match="exactly one of query or aqs"):
-        SearchEmailsRequest(folder="inbox")
-
-
-def test_search_emails_defaults_to_mail_folders_only(settings, monkeypatch) -> None:
-    """Regression guard: search_emails used to default to Inbox only. It should
-    now search the whole mailbox by default, but only actual mail folders
-    (folder_class IPF.Note), not e.g. Calendar or Contacts."""
+@pytest.mark.parametrize("scope", ["all", "*"])
+def test_search_emails_all_scope_uses_only_mail_folders(settings, monkeypatch, scope) -> None:
     backend = EWSExchangeBackend(settings)
     mail_folder = SimpleNamespace(folder_class="IPF.Note", name="Inbox")
     other_folder = SimpleNamespace(folder_class="IPF.Appointment", name="Calendar")
@@ -1896,7 +1826,7 @@ def test_search_emails_defaults_to_mail_folders_only(settings, monkeypatch) -> N
     monkeypatch.setattr(exchange_client_email, "FolderCollection", FakeFolderCollection)
     backend._account = SimpleNamespace(root=FakeRoot())
 
-    backend.search_emails(SearchEmailsRequest(query="hello"))
+    backend.search_emails(SearchEmailsRequest(query="hello", folder=scope))
 
     assert captured["folders"] == [mail_folder]
 
@@ -1914,7 +1844,7 @@ def test_search_emails_maps_error_raised_while_walking_folders(settings) -> None
     backend._account = SimpleNamespace(root=PoisonRoot())
 
     with pytest.raises(AuthFailedError):
-        backend.search_emails(SearchEmailsRequest(query="hello"))
+        backend.search_emails(SearchEmailsRequest(query="hello", folder="all"))
 
 
 def test_list_folders_maps_error_raised_while_walking_children(settings) -> None:

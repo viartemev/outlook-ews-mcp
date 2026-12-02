@@ -25,8 +25,7 @@ def _sample_request(method_name: str):
     if request_type is None:
         return None
     samples: dict[type, object] = {
-        models.ListEmailsRequest: models.ListEmailsRequest(),
-        models.GetEmailRequest: models.GetEmailRequest(id="email-1"),
+        models.GetEmailsRequest: models.GetEmailsRequest(ids=["email-1"]),
         models.GetThreadRequest: models.GetThreadRequest(id="email-1"),
         models.SearchEmailsRequest: models.SearchEmailsRequest(query="hello"),
         models.SendEmailRequest: models.SendEmailRequest(
@@ -37,10 +36,6 @@ def _sample_request(method_name: str):
         models.ForwardEmailRequest: models.ForwardEmailRequest(
             id="email-1", to=["user@example.com"]
         ),
-        models.FolderActionRequest: models.FolderActionRequest(id="email-1", folder="inbox"),
-        models.DeleteEmailRequest: models.DeleteEmailRequest(id="email-1"),
-        models.MarkEmailRequest: models.MarkEmailRequest(id="email-1"),
-        models.CategorizeEmailRequest: models.CategorizeEmailRequest(id="email-1"),
         models.ListCategoriesRequest: models.ListCategoriesRequest(),
         models.ListFoldersRequest: models.ListFoldersRequest(),
         models.CreateFolderRequest: models.CreateFolderRequest(name="Projects"),
@@ -75,10 +70,6 @@ def _sample_request(method_name: str):
             subject="Sync", start="2026-04-13T09:00:00+00:00", end="2026-04-13T10:00:00+00:00"
         ),
         models.UpdateEventRequest: models.UpdateEventRequest(id="event-1", subject="Sync"),
-        models.DeleteEventRequest: models.DeleteEventRequest(id="event-1"),
-        models.RespondToInviteRequest: models.RespondToInviteRequest(
-            id="event-1", response="accept"
-        ),
         models.FindFreeSlotsRequest: models.FindFreeSlotsRequest(
             attendees=["user@example.com"],
             duration=60,

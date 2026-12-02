@@ -15,17 +15,15 @@ from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.exchange_client.backend import build_default_backend
 from outlook_mcp.models import (
     AddAttachmentRequest,
+    BulkCategorizeEmailsRequest,
     BulkMoveEmailsRequest,
-    CategorizeEmailRequest,
     CreateEventRequest,
     CreateFolderRequest,
     CreateInboxRuleActions,
     CreateInboxRuleConditions,
     CreateInboxRuleRequest,
-    DeleteEmailRequest,
     DraftEmailRequest,
     FindFreeSlotsRequest,
-    FolderActionRequest,
     ForwardEmailRequest,
     GetAttachmentRequest,
     ListEventsRequest,
@@ -470,22 +468,6 @@ def test_reply_and_forward_map_creation_failures(settings) -> None:
         backend.forward_email(ForwardEmailRequest(id="item-1", to=["u@example.com"]))
 
 
-def test_move_copy_delete_map_failures(settings, monkeypatch) -> None:
-    item = _mail_item()
-    item.move = lambda to_folder: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
-    item.copy = lambda to_folder: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
-    item.move_to_trash = lambda: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
-    backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
-    backend._resolve_folder = lambda value: _FOLDER
-
-    with pytest.raises(APIError):
-        backend.move_email(FolderActionRequest(id="item-1", folder="inbox"))
-    with pytest.raises(APIError):
-        backend.copy_email(FolderActionRequest(id="item-1", folder="inbox"))
-    with pytest.raises(APIError):
-        backend.delete_email(DeleteEmailRequest(id="item-1"))
-
-
 def test_bulk_move_maps_a_wholesale_failure(settings) -> None:
     backend = _backend(settings)
     backend._resolve_folder = lambda value: _FOLDER
@@ -502,8 +484,11 @@ def test_categorize_email_maps_a_save_failure(settings) -> None:
     item.save = lambda **kwargs: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
     backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
 
-    with pytest.raises(APIError):
-        backend.categorize_email(CategorizeEmailRequest(id="item-1", categories=["New"]))
+    result = backend.categorize_emails(
+        BulkCategorizeEmailsRequest(ids=["item-1"], categories=["New"])
+    )
+
+    assert result.failed[0].error == "permission_denied"
 
 
 def test_create_folder_reports_the_new_path(settings, monkeypatch) -> None:
@@ -638,7 +623,7 @@ def test_server_address_passes_non_strings_through() -> None:
 
 def test_categorize_request_rejects_blank_names() -> None:
     with pytest.raises(ValueError, match="must not be blank"):
-        CategorizeEmailRequest(id="email-1", categories=["  "])
+        BulkCategorizeEmailsRequest(ids=["email-1"], categories=["  "])
 
 
 def test_range_validators_reject_reversed_windows() -> None:

@@ -89,3 +89,27 @@ def test_registry_validates_success_payload_against_response_model(client, setti
 
     assert is_error is True
     assert payload["error"] == "internal_error"
+
+
+def test_registry_exposes_exactly_49_tools() -> None:
+    names = {spec.name for spec in TOOL_SPECS}
+    assert len(TOOL_SPECS) == len(names) == 49
+    assert {
+        "search_emails",
+        "get_emails",
+        "create_draft",
+        "create_reply_draft",
+        "list_room_lists",
+        "list_rooms",
+    } <= names
+    assert not names & {
+        "list_emails",
+        "get_email",
+        "move_email",
+        "copy_email",
+        "delete_email",
+        "mark_email",
+        "categorize_email",
+        "delete_event",
+        "respond_to_invite",
+    }

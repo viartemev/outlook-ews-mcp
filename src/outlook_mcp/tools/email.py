@@ -12,23 +12,18 @@ from ..models import (
     BulkDeleteEmailsRequest,
     BulkMarkEmailsRequest,
     BulkMoveEmailsRequest,
-    CategorizeEmailRequest,
     CreateFolderRequest,
     CreateReplyDraftRequest,
     DeleteAttachmentRequest,
-    DeleteEmailRequest,
     DeleteFolderRequest,
     DraftEmailRequest,
-    FolderActionRequest,
     ForwardEmailRequest,
     GetAttachmentRequest,
     GetEmailMimeRequest,
-    GetEmailRequest,
+    GetEmailsRequest,
     GetThreadRequest,
     ListCategoriesRequest,
-    ListEmailsRequest,
     ListFoldersRequest,
-    MarkEmailRequest,
     RenameFolderRequest,
     ReplyEmailRequest,
     SearchEmailsRequest,
@@ -59,8 +54,7 @@ def _validate_attachment_destination(client: ExchangeClient, request: Any) -> No
         _validate_within_root([request.save_path], client.settings.attachment_root, "save_path")
 
 
-list_emails = tool_handler("list_emails", ListEmailsRequest)
-get_email = tool_handler("get_email", GetEmailRequest)
+get_emails = tool_handler("get_emails", GetEmailsRequest)
 get_email_mime = tool_handler("get_email_mime", GetEmailMimeRequest)
 get_thread = tool_handler("get_thread", GetThreadRequest)
 search_emails = tool_handler("search_emails", SearchEmailsRequest)
@@ -69,15 +63,10 @@ reply_email = tool_handler("reply_email", ReplyEmailRequest, before=_validate_ou
 forward_email = tool_handler(
     "forward_email", ForwardEmailRequest, before=_validate_outgoing_attachments
 )
-move_email = tool_handler("move_email", FolderActionRequest)
 move_emails = tool_handler("move_emails", BulkMoveEmailsRequest)
 copy_emails = tool_handler("copy_emails", BulkMoveEmailsRequest)
 delete_emails = tool_handler("delete_emails", BulkDeleteEmailsRequest)
-copy_email = tool_handler("copy_email", FolderActionRequest)
-delete_email = tool_handler("delete_email", DeleteEmailRequest)
-mark_email = tool_handler("mark_email", MarkEmailRequest)
 mark_emails = tool_handler("mark_emails", BulkMarkEmailsRequest)
-categorize_email = tool_handler("categorize_email", CategorizeEmailRequest)
 categorize_emails = tool_handler("categorize_emails", BulkCategorizeEmailsRequest)
 list_categories = tool_handler("list_categories", ListCategoriesRequest)
 list_folders = tool_handler("list_folders", ListFoldersRequest)
