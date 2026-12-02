@@ -4,7 +4,6 @@ from . import models
 from .mcp_tools import ToolSpec
 from .tools.calendar import (
     create_event,
-    delete_event,
     delete_events,
     find_free_slots,
     get_event,
@@ -13,7 +12,6 @@ from .tools.calendar import (
     list_events,
     list_room_lists,
     list_rooms,
-    respond_to_invite,
     respond_to_invites,
     update_event,
 )
@@ -26,28 +24,22 @@ from .tools.contacts import (
 )
 from .tools.email import (
     add_attachment,
-    categorize_email,
     categorize_emails,
-    copy_email,
     copy_emails,
     create_draft,
     create_folder,
     create_reply_draft,
     delete_attachment,
-    delete_email,
     delete_emails,
     delete_folder,
     forward_email,
     get_attachment,
-    get_email,
     get_email_mime,
+    get_emails,
     get_thread,
     list_categories,
-    list_emails,
     list_folders,
-    mark_email,
     mark_emails,
-    move_email,
     move_emails,
     rename_folder,
     reply_email,
@@ -150,21 +142,13 @@ TOOL_SPECS: list[ToolSpec] = [
         destructive=True,
     ),
     ToolSpec(
-        "list_emails",
-        "List emails in a folder. Each row carries recipient_role ('to', 'cc' or null "
-        "for Bcc/distribution lists); filter with recipient_role='to' for mail sent "
-        "directly to the user, 'cc' for mail where they are only copied",
-        list_emails,
-        request_model=models.ListEmailsRequest,
-        response_model=list[models.EmailSummary],
-        read_only=True,
-    ),
-    ToolSpec(
-        "get_email",
-        "Get a full email by ID",
-        get_email,
-        request_model=models.GetEmailRequest,
-        response_model=models.EmailFull,
+        "get_emails",
+        "Read one or more email IDs in input order, with per-item failures. "
+        "Use unique_body=true for new text suitable for summaries. HTML and headers are opt-in. "
+        "Text and HTML share a 100,000-character batch budget.",
+        get_emails,
+        request_model=models.GetEmailsRequest,
+        response_model=models.GetEmailsResult,
         read_only=True,
     ),
     ToolSpec(
@@ -187,9 +171,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "search_emails",
-        "Search emails. Pass `query` for a substring match over subject/body/sender, "
-        "or `aqs` for server-side Advanced Query Syntax "
-        "(e.g. 'from:ivan AND hasattachments:true').",
+        "List or search emails in inbox by default. Use folder='all' (or '*') for all mail "
+        "folders. Omit query and aqs to list, and omit since and before for any date. "
+        "recipient_role='to' finds mail addressed directly to the mailbox owner, 'cc' finds "
+        "mail where the owner is only copied. The role applies to the mailbox owner and "
+        "excludes distribution-list delivery. Use query for a substring over subject/body/sender, "
+        "or aqs by itself for server-side Advanced Query Syntax. For summaries, search with "
+        "preview_chars=0 (300–500 if subjects are unclear), then call "
+        "get_emails(ids=[...], unique_body=true) for the selected messages.",
         search_emails,
         request_model=models.SearchEmailsRequest,
         response_model=list[models.EmailSummary],
@@ -221,23 +210,8 @@ TOOL_SPECS: list[ToolSpec] = [
         destructive=True,
     ),
     ToolSpec(
-        "move_email",
-        "Move email to another folder",
-        move_email,
-        request_model=models.FolderActionRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
-        "copy_email",
-        "Copy email to another folder",
-        copy_email,
-        request_model=models.FolderActionRequest,
-        response_model=models.ActionResult,
-    ),
-    ToolSpec(
         "move_emails",
-        "Move many emails to another folder in one call. Per-item results: one "
+        "Move one or more email IDs to another folder in one call. Per-item results: one "
         "bad id does not fail the rest. Moved items get new ids.",
         move_emails,
         request_model=models.BulkMoveEmailsRequest,
@@ -246,14 +220,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "copy_emails",
-        "Copy many emails to another folder in one call, with per-item results.",
+        "Copy one or more email IDs to another folder in one call, with per-item results.",
         copy_emails,
         request_model=models.BulkMoveEmailsRequest,
         response_model=models.BulkResult,
     ),
     ToolSpec(
         "delete_emails",
-        "Delete many emails in one call, with per-item results. Soft-deletes to "
+        "Delete one or more email IDs in one call, with per-item results. Soft-deletes to "
         "Deleted Items unless hard_delete is set.",
         delete_emails,
         request_model=models.BulkDeleteEmailsRequest,
@@ -261,33 +235,8 @@ TOOL_SPECS: list[ToolSpec] = [
         destructive=True,
     ),
     ToolSpec(
-        "delete_email",
-        "Delete an email",
-        delete_email,
-        request_model=models.DeleteEmailRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
-        "mark_email",
-        "Update read state, importance, or the follow-up flag "
-        "(optionally with start and due dates)",
-        mark_email,
-        request_model=models.MarkEmailRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
-        "categorize_email",
-        "Set, add, or remove Outlook categories (the coloured labels) on an email",
-        categorize_email,
-        request_model=models.CategorizeEmailRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
         "mark_emails",
-        "Update read state, importance, or the follow-up flag on multiple emails in "
+        "Update read state, importance, or the follow-up flag for one or more email IDs in "
         "one call, with per-item results.",
         mark_emails,
         request_model=models.BulkMarkEmailsRequest,
@@ -296,7 +245,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "categorize_emails",
-        "Set, add, or remove Outlook categories on multiple emails in one call, "
+        "Set, add, or remove Outlook categories for one or more email IDs in one call, "
         "with per-item results.",
         categorize_emails,
         request_model=models.BulkCategorizeEmailsRequest,
@@ -447,22 +396,6 @@ TOOL_SPECS: list[ToolSpec] = [
         destructive=True,
     ),
     ToolSpec(
-        "delete_event",
-        "Delete a calendar event",
-        delete_event,
-        request_model=models.DeleteEventRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
-        "respond_to_invite",
-        "Respond to a calendar invite",
-        respond_to_invite,
-        request_model=models.RespondToInviteRequest,
-        response_model=models.ActionResult,
-        destructive=True,
-    ),
-    ToolSpec(
         "find_free_slots",
         "Find up to limit meeting time slots",
         find_free_slots,
@@ -472,7 +405,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "delete_events",
-        "Delete multiple calendar events in one call, with per-item results",
+        "Delete one or more calendar event IDs in one call, with per-item results",
         delete_events,
         request_model=models.BulkDeleteEventsRequest,
         response_model=models.BulkResult,
@@ -480,7 +413,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "respond_to_invites",
-        "Respond to multiple calendar invites in one call, with per-item results",
+        "Respond to one or more calendar invite IDs in one call, with per-item results",
         respond_to_invites,
         request_model=models.BulkRespondToInvitesRequest,
         response_model=models.BulkResult,

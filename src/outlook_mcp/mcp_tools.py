@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import anyio
 import anyio.to_thread
 from mcp.types import CallToolResult, TextContent
+from pydantic import Field
 from pydantic.experimental.missing_sentinel import MISSING
 from pydantic.fields import FieldInfo
 
@@ -161,8 +162,11 @@ def _field_annotation(field: FieldInfo) -> Any:
     publishes for the tool would advertise a bare type with no bounds even though the
     request model enforces them once the call comes in.
     """
-    if field.metadata:
-        return Annotated[(field.annotation, *field.metadata)]
+    metadata = list(field.metadata)
+    if field.description is not None:
+        metadata.append(Field(description=field.description))
+    if metadata:
+        return Annotated[(field.annotation, *metadata)]
     return field.annotation
 
 

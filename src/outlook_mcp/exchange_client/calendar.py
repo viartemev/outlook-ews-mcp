@@ -27,7 +27,6 @@ from ..models import (
     CalendarInfo,
     CreateEventRequest,
     CreateEventResult,
-    DeleteEventRequest,
     EmailAddress,
     FindFreeSlotsRequest,
     FreeSlot,
@@ -35,7 +34,6 @@ from ..models import (
     ListEventsRequest,
     ListRoomsRequest,
     RecurrencePattern,
-    RespondToInviteRequest,
     RoomInfo,
     RoomListInfo,
     UpdateEventRequest,
@@ -504,13 +502,13 @@ class CalendarOperationsMixin(BaseEWSBackend):
             setattr(item, field, lists[field])
         return changed
 
-    def delete_event(self, request: DeleteEventRequest) -> ActionResult:
+    def _delete_event(self, item_id: str, request: BulkDeleteEventsRequest) -> None:
         item = self._fetch_item(
-            request.id,
+            item_id,
             folder=self._calendar_folder(request.calendar_id),
             expected_type=CalendarItem,
         )
-        with self._ews_errors(item_id=request.id):
+        with self._ews_errors(item_id=item_id):
             if request.notify_attendees and request.cancel_message:
                 item.cancel(body=request.cancel_message)
             else:
@@ -519,23 +517,21 @@ class CalendarOperationsMixin(BaseEWSBackend):
                     if request.notify_attendees
                     else "SendToNone"
                 )
-            return ActionResult(id=request.id, status="deleted")
 
-    def respond_to_invite(self, request: RespondToInviteRequest) -> ActionResult:
+    def _respond_to_invite(self, item_id: str, request: BulkRespondToInvitesRequest) -> None:
         item = self._fetch_item(
-            request.id,
+            item_id,
             folder=self._calendar_folder(request.calendar_id),
             expected_type=CalendarItem,
             only_fields=("parent_folder_id",),
         )
-        with self._ews_errors(item_id=request.id):
+        with self._ews_errors(item_id=item_id):
             if request.response == "accept":
                 item.accept(body=request.message)
             elif request.response == "tentative":
                 item.tentatively_accept(body=request.message)
             else:
                 item.decline(body=request.message)
-            return ActionResult(id=request.id, status=request.response)
 
     def find_free_slots(self, request: FindFreeSlotsRequest) -> list[FreeSlot]:
         start = self._to_ews_datetime(request.start)
@@ -666,27 +662,7 @@ class CalendarOperationsMixin(BaseEWSBackend):
         return [RoomInfo(name=room.name, email=room.email_address) for room in rooms]
 
     def delete_events(self, request: BulkDeleteEventsRequest) -> BulkResult:
-        return self._bulk(
-            request.ids,
-            lambda item_id: self.delete_event(
-                DeleteEventRequest(
-                    id=item_id,
-                    calendar_id=request.calendar_id,
-                    notify_attendees=request.notify_attendees,
-                    cancel_message=request.cancel_message,
-                )
-            ),
-        )
+        return self._bulk(request.ids, lambda item_id: self._delete_event(item_id, request))
 
     def respond_to_invites(self, request: BulkRespondToInvitesRequest) -> BulkResult:
-        return self._bulk(
-            request.ids,
-            lambda item_id: self.respond_to_invite(
-                RespondToInviteRequest(
-                    id=item_id,
-                    calendar_id=request.calendar_id,
-                    response=request.response,
-                    message=request.message,
-                )
-            ),
-        )
+        return self._bulk(request.ids, lambda item_id: self._respond_to_invite(item_id, request))

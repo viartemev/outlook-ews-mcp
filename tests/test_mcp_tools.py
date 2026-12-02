@@ -4,7 +4,7 @@ import anyio
 import pytest
 
 from outlook_mcp.mcp_tools import ToolSpec, bind_mcp_tool
-from outlook_mcp.models import EmailSummary, ListEmailsRequest, SearchContactsRequest
+from outlook_mcp.models import EmailSummary, SearchContactsRequest, SearchEmailsRequest
 from outlook_mcp.server import build_mcp_server, build_registry
 
 
@@ -53,17 +53,19 @@ def test_create_reply_draft_is_registered_without_send(client, settings) -> None
 def test_bind_mcp_tool_exposes_request_schema(client, settings) -> None:
     registry = build_registry(settings=settings, client=client)
     spec = ToolSpec(
-        "list_emails",
-        "List emails in a folder",
+        "search_emails",
+        "List or search emails in a folder",
         lambda client, arguments: None,
-        request_model=ListEmailsRequest,
+        request_model=SearchEmailsRequest,
         response_model=list[EmailSummary],
     )
     tool_fn = bind_mcp_tool(registry.call, spec)
 
     from mcp.server.fastmcp.tools.base import Tool
 
-    tool = Tool.from_function(tool_fn, name="list_emails", description="List emails in a folder")
+    tool = Tool.from_function(
+        tool_fn, name="search_emails", description="List or search emails in a folder"
+    )
     schema = tool.parameters
 
     assert "properties" in schema
@@ -80,16 +82,18 @@ def test_bind_mcp_tool_publishes_field_constraints(client, settings) -> None:
 
     registry = build_registry(settings=settings, client=client)
     spec = ToolSpec(
-        "list_emails",
-        "List emails in a folder",
+        "search_emails",
+        "List or search emails in a folder",
         lambda client, arguments: None,
-        request_model=ListEmailsRequest,
+        request_model=SearchEmailsRequest,
     )
     tool_fn = bind_mcp_tool(registry.call, spec)
 
     from mcp.server.fastmcp.tools.base import Tool
 
-    tool = Tool.from_function(tool_fn, name="list_emails", description="List emails in a folder")
+    tool = Tool.from_function(
+        tool_fn, name="search_emails", description="List or search emails in a folder"
+    )
     limit_schema = tool.parameters["properties"]["limit"]
 
     assert limit_schema["minimum"] == 1
@@ -125,10 +129,15 @@ def test_bind_mcp_tool_routes_flat_arguments(client, settings) -> None:
 
 def test_build_mcp_server_registers_typed_tools(client, settings) -> None:
     server = build_mcp_server(settings=settings, client=client)
-    list_emails_tool = server._tool_manager._tools["list_emails"]
+    search = server._tool_manager._tools["search_emails"].parameters["properties"]
+    read = server._tool_manager._tools["get_emails"].parameters["properties"]
 
-    assert "folder" in list_emails_tool.parameters["properties"]
-    assert "kwargs" not in list_emails_tool.parameters["properties"]
+    assert "kwargs" not in search
+    assert "Defaults to 'inbox'. Use 'all' or '*'" in search["folder"]["description"]
+    assert search["preview_chars"]["maximum"] == 500
+    assert {"flag_status", "category", "to_name", "importance", "is_read"} <= search.keys()
+    assert read["ids"]["minItems"] == 1
+    assert read["ids"]["maxItems"] == 50
 
 
 def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
@@ -138,17 +147,17 @@ def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
         "send_email",
         "reply_email",
         "forward_email",
-        "move_email",
-        "mark_email",
+        "move_emails",
+        "mark_emails",
         "send_draft",
         "create_event",
         "update_event",
-        "respond_to_invite",
+        "respond_to_invites",
         "update_contact",
     ]:
         assert server._tool_manager._tools[name].annotations.destructiveHint is True
 
-    for name in ["list_emails", "copy_email", "create_folder", "create_contact"]:
+    for name in ["search_emails", "copy_emails", "create_folder", "create_contact"]:
         assert server._tool_manager._tools[name].annotations.destructiveHint is False
 
 

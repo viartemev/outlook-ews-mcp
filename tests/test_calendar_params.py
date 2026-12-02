@@ -11,8 +11,8 @@ import outlook_mcp.exchange_client.calendar as calendar_module
 from outlook_mcp.errors import APIError, AuthFailedError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
+    BulkDeleteEventsRequest,
     CreateEventRequest,
-    DeleteEventRequest,
     FindFreeSlotsRequest,
     GetEventRequest,
     ListEventsRequest,
@@ -204,11 +204,15 @@ def test_delete_event_sends_cancel_message_when_provided(settings) -> None:
         fetch=lambda **kwargs: iter([item]),
     )
 
-    request = DeleteEventRequest.model_validate(
-        {"id": "event-1", "notify_attendees": True, "cancel_message": "Meeting cancelled, sorry!"}
+    request = BulkDeleteEventsRequest.model_validate(
+        {
+            "ids": ["event-1"],
+            "notify_attendees": True,
+            "cancel_message": "Meeting cancelled, sorry!",
+        }
     )
 
-    backend.delete_event(request)
+    backend.delete_events(request)
 
     assert item.cancelled_with == {"body": "Meeting cancelled, sorry!"}
     assert item.deleted_with is None
@@ -222,9 +226,9 @@ def test_delete_event_without_message_still_deletes(settings) -> None:
         fetch=lambda **kwargs: iter([item]),
     )
 
-    request = DeleteEventRequest.model_validate({"id": "event-1", "notify_attendees": True})
+    request = BulkDeleteEventsRequest.model_validate({"ids": ["event-1"], "notify_attendees": True})
 
-    backend.delete_event(request)
+    backend.delete_events(request)
 
     assert item.deleted_with == {"send_meeting_cancellations": "SendToAllAndSaveCopy"}
     assert item.cancelled_with is None
