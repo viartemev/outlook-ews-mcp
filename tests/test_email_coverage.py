@@ -101,7 +101,9 @@ def _backend(settings, *, folder=None, item=None, **account_extra) -> EWSExchang
         "inbox": inbox,
         "drafts": FakeFolder(name="Черновики"),
         # Well-known folders _resolve_folder may look up by name.
-        "root": SimpleNamespace(children=[], tois=SimpleNamespace(children=[inbox])),
+        "root": SimpleNamespace(
+            children=[], tois=SimpleNamespace(children=[inbox]), clear_cache=lambda: None
+        ),
         "sent": FakeFolder(name="Отправленные"),
         "trash": FakeFolder(name="Удаленные"),
         "junk": FakeFolder(name="Нежелательная"),
