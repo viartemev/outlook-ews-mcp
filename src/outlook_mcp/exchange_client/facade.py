@@ -42,6 +42,7 @@ from ..models import (
     ForwardEmailRequest,
     FreeSlot,
     GetAttachmentRequest,
+    GetAvailabilityRequest,
     GetContactRequest,
     GetEmailMimeRequest,
     GetEmailsRequest,
@@ -247,7 +248,7 @@ class ExchangeClient:
     def respond_to_invites(self, request: BulkRespondToInvitesRequest) -> BulkResult:
         return self.backend.respond_to_invites(request)
 
-    def get_my_availability(self, request: ListEventsRequest) -> AvailabilityResult:
+    def get_my_availability(self, request: GetAvailabilityRequest) -> AvailabilityResult:
         return self._retry_read(lambda: self.backend.get_my_availability(request))
 
     def list_calendars(self) -> list[CalendarInfo]:

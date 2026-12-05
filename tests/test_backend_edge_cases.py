@@ -9,7 +9,12 @@ from exchangelib.ewsdatetime import EWSTimeZone
 
 from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
-from outlook_mcp.models import CalendarEvent, EmailAddress, GetAttachmentRequest, ListEventsRequest
+from outlook_mcp.models import (
+    CalendarEvent,
+    EmailAddress,
+    GetAttachmentRequest,
+    GetAvailabilityRequest,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -218,7 +223,7 @@ def test_get_my_availability_computes_free_slots(settings, monkeypatch) -> None:
     )
     monkeypatch.setattr(backend, "_list_events_page", lambda request: ([busy_event], False))
 
-    request = ListEventsRequest(
+    request = GetAvailabilityRequest(
         start=datetime(2026, 4, 8, 9, 0, tzinfo=UTC),
         end=datetime(2026, 4, 8, 12, 0, tzinfo=UTC),
     )
@@ -245,7 +250,7 @@ def test_get_my_availability_fully_busy_has_no_free_slots(settings, monkeypatch)
     )
     monkeypatch.setattr(backend, "_list_events_page", lambda request: ([busy_event], False))
 
-    request = ListEventsRequest(
+    request = GetAvailabilityRequest(
         start=datetime(2026, 4, 8, 9, 0, tzinfo=UTC),
         end=datetime(2026, 4, 8, 12, 0, tzinfo=UTC),
     )
@@ -268,7 +273,7 @@ def test_get_my_availability_ignores_free_status_events(settings, monkeypatch) -
     )
     monkeypatch.setattr(backend, "_list_events_page", lambda request: ([free_event], False))
 
-    request = ListEventsRequest(
+    request = GetAvailabilityRequest(
         start=datetime(2026, 4, 8, 9, 0, tzinfo=UTC),
         end=datetime(2026, 4, 8, 12, 0, tzinfo=UTC),
     )

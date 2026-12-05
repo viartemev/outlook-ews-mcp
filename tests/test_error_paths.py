@@ -24,6 +24,7 @@ from outlook_mcp.models import (
     CreateContactRequest,
     CreateEventRequest,
     DeleteContactRequest,
+    GetAvailabilityRequest,
     GetContactRequest,
     ListEventsRequest,
     RecurrencePattern,
@@ -447,7 +448,9 @@ def test_get_my_availability_maps_a_listing_failure(settings) -> None:
 
     with pytest.raises(APIError):
         backend.get_my_availability(
-            ListEventsRequest(start="2026-04-08T00:00:00+00:00", end="2026-04-09T00:00:00+00:00")
+            GetAvailabilityRequest(
+                start="2026-04-08T00:00:00+00:00", end="2026-04-09T00:00:00+00:00"
+            )
         )
 
 
