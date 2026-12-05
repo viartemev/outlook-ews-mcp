@@ -18,13 +18,13 @@ PROTOCOL_METHODS = sorted(
 )
 
 
-def _sample_request(method_name: str):
-    """Build the request object a protocol method expects, from its type hints."""
+def _sample_arguments(method_name: str) -> list[object]:
+    """Build the arguments a protocol method expects, from its type hints."""
     hints = get_type_hints(getattr(ExchangeBackend, method_name))
-    request_type = hints.get("request")
-    if request_type is None:
-        return None
+    hints.pop("return")
     samples: dict[type, object] = {
+        int: 0,
+        models.SendResult: models.SendResult(status="submitted"),
         models.GetEmailsRequest: models.GetEmailsRequest(ids=["email-1"]),
         models.GetThreadRequest: models.GetThreadRequest(id="email-1"),
         models.SearchEmailsRequest: models.SearchEmailsRequest(query="hello"),
@@ -97,14 +97,13 @@ def _sample_request(method_name: str):
         models.DeleteInboxRuleRequest: models.DeleteInboxRuleRequest(id="r-1"),
         models.OutOfOfficeSettings: models.OutOfOfficeSettings(state="disabled"),
     }
-    assert request_type in samples, f"no sample request for {method_name}: {request_type}"
-    return samples[request_type]
+    missing = [hint for hint in hints.values() if hint not in samples]
+    assert not missing, f"no sample argument for {method_name}: {missing}"
+    return [samples[hint] for hint in hints.values()]
 
 
 def _invoke(target, method_name: str):
-    method = getattr(target, method_name)
-    request = _sample_request(method_name)
-    return method() if request is None else method(request)
+    return getattr(target, method_name)(*_sample_arguments(method_name))
 
 
 @pytest.mark.parametrize("method_name", PROTOCOL_METHODS)
@@ -119,12 +118,12 @@ def test_the_unconfigured_backend_refuses_every_method(settings, method_name) ->
 
 @pytest.mark.parametrize("method_name", PROTOCOL_METHODS)
 def test_the_facade_delegates_every_method_to_the_backend(settings, method_name) -> None:
-    calls: list[tuple[str, object]] = []
+    calls: list[tuple[str, tuple[object, ...]]] = []
 
     class RecordingBackend:
         def __getattr__(self, name):
-            def record(request=None):
-                calls.append((name, request))
+            def record(*args):
+                calls.append((name, args))
                 return None
 
             return record
@@ -133,7 +132,7 @@ def test_the_facade_delegates_every_method_to_the_backend(settings, method_name)
 
     _invoke(client, method_name)
 
-    assert [name for name, _ in calls] == [method_name]
+    assert calls == [(method_name, tuple(_sample_arguments(method_name)))]
 
 
 def test_every_protocol_method_has_a_facade_counterpart() -> None:

@@ -337,7 +337,10 @@ validation, including for contacts and calendar updates.
 the copy destination explicitly set to this account's Sent Items, then polls for
 the saved copy. `confirmation_timeout_seconds` defaults to 10, accepts 0–30,
 and 0 skips polling. The budget limits polling; a final network request can still
-take up to the configured Exchange request timeout.
+take up to the configured Exchange request timeout. Polling only reads, so it runs
+after the send leaves the exclusive section and does not hold other calls back
+(see [Request queue](#request-queue)); if the queue refuses it, the result is
+`submitted_unconfirmed`.
 
 - `sent_confirmed`: the non-draft copy was found; `id` is its new Exchange ID.
 - `submitted`: Exchange accepted SendItem; confirmation was disabled.
@@ -362,7 +365,8 @@ runs it in worker threads and admits calls through one shared FIFO queue.
   trip instead of the sum. Mutating calls always run exclusively — one at a time, never
   overlapping a read — so read/write races on shared account state can't happen. Callers
   beyond the limit wait their turn, served in arrival order; a waiting mutation blocks
-  later reads from overtaking it.
+  later reads from overtaking it. `send_draft` is the one two-phase tool: SendItem runs
+  exclusively, then the Sent Items check runs as a separate read alongside other calls.
 - **`MCP_MAX_QUEUE_SIZE`** (default `20`) caps how many calls can be admitted at once,
   running or waiting. Once that many are already in, further calls get an immediate
   `server_busy` error instead of joining an unbounded queue.

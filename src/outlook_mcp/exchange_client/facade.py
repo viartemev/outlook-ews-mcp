@@ -211,6 +211,11 @@ class ExchangeClient:
     def send_draft(self, request: SendDraftRequest) -> SendResult:
         return self.backend.send_draft(request)
 
+    def confirm_submission(self, result: SendResult, timeout_seconds: int) -> SendResult:
+        # Read-only, but not retried here: it already polls until its own deadline
+        # and turns every read failure into submitted_unconfirmed.
+        return self.backend.confirm_submission(result, timeout_seconds)
+
     def add_attachment(self, request: AddAttachmentRequest) -> ActionResult:
         return self.backend.add_attachment(request)
 

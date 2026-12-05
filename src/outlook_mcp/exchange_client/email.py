@@ -921,7 +921,11 @@ class EmailOperationsMixin(BaseEWSBackend):
                 draft = self.create_reply_draft(
                     CreateReplyDraftRequest.model_validate(request.model_dump())
                 )
-                return self.send_draft(SendDraftRequest(id=draft.id))
+                # A direct send reports submission, like every other reply path;
+                # create_reply_draft + send_draft is the route with confirmation.
+                return self.send_draft(
+                    SendDraftRequest(id=draft.id, confirmation_timeout_seconds=0)
+                )
             response = self._reply_response(request)
             return self._send_response_object(response, request.attachments)
 
@@ -1303,22 +1307,33 @@ class EmailOperationsMixin(BaseEWSBackend):
                 "submission_id before attempting another send.",
                 extra={"submission_id": submission_id, "draft_id": request.id},
             ) from exc
-        return self._confirm_submission(submission_id, request.confirmation_timeout_seconds)
-
-    def _confirm_submission(self, submission_id: str, timeout: int) -> SendResult:
         result = SendResult(
             status="submitted",
             submission_id=submission_id,
             sent_copy_mailbox=self.account.primary_smtp_address,
             sent_copy_folder="sentitems",
         )
-        if timeout == 0:
+        if request.confirmation_timeout_seconds:
+            # What the caller gets if confirm_submission never runs -- the tool
+            # layer falls back to it when the follow-up is refused or fails.
+            self._unconfirmed(result, "Exchange accepted SendItem; its sent copy was not checked.")
+        return result
+
+    def confirm_submission(self, result: SendResult, timeout_seconds: int) -> SendResult:
+        """Look for the Sent Items copy of a send_draft submission.
+
+        Kept apart from send_draft because it only reads: the tool layer runs it
+        outside the exclusive writer section, so polling for up to
+        timeout_seconds does not hold every other call back.
+        """
+        if timeout_seconds == 0 or result.submission_id is None:
             return result
-        deadline = time.monotonic() + timeout
+        result = result.model_copy()
+        deadline = time.monotonic() + timeout_seconds
         while True:
             try:
                 copies = list(
-                    self.account.sent.filter(mcp_submission_id=submission_id).only(
+                    self.account.sent.filter(mcp_submission_id=result.submission_id).only(
                         "is_draft", "datetime_sent"
                     )[:2]
                 )
@@ -1326,19 +1341,25 @@ class EmailOperationsMixin(BaseEWSBackend):
                     result.id = copies[0].id
                     result.datetime_sent = copies[0].datetime_sent
                     result.status = "sent_confirmed"
+                    result.warning = None
                     return result
             except Exception:
                 # The send already succeeded; a failed read must not look like a
                 # failed send (which encourages a duplicate).
-                result.warning = "Exchange accepted SendItem, but Sent Items verification failed."
-                break
+                return self._unconfirmed(
+                    result, "Exchange accepted SendItem, but Sent Items verification failed."
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                result.warning = "Exchange accepted SendItem; its sent copy is not visible yet."
-                break
+                return self._unconfirmed(
+                    result, "Exchange accepted SendItem; its sent copy is not visible yet."
+                )
             time.sleep(min(0.5, remaining))
+
+    @staticmethod
+    def _unconfirmed(result: SendResult, reason: str) -> SendResult:
         result.status = "submitted_unconfirmed"
-        result.warning += " Do not resend; check Sent Items using submission_id."
+        result.warning = f"{reason} Do not resend; check Sent Items using submission_id."
         return result
 
     def add_attachment(self, request: AddAttachmentRequest) -> ActionResult:
