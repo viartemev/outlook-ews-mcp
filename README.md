@@ -189,7 +189,7 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | Scoped connectivity | Connects only to the Exchange/EWS endpoint configured in `EXCHANGE_SERVER` |
 | No telemetry | Contains no telemetry, analytics, or third-party data export logic |
 | Secrets stay local | Keeps secrets in environment variables / `.env`, ignored by `.gitignore` (`.env`, `.env.*`, while keeping `.env.example`) |
-| Clean error payloads | Structured MCP error responses never include raw Exchange exception text, message bodies, attachment contents, or passwords; successful tools return only the mailbox data they were asked for |
+| Clean error payloads | Structured MCP error responses never include raw Exchange exception text, message bodies, attachment contents, or passwords; when Exchange rejected a request, `exchange_code` names the EWS response code (e.g. `ErrorInvalidIdMalformed`) instead; successful tools return only the mailbox data they were asked for |
 | Clean logs | `LOG_LEVEL` only controls the app's own `outlook_mcp.*` loggers; `exchangelib`'s SOAP XML loggers — which would otherwise dump full request/response XML, even at `ERROR` level on transport errors — are always force-silenced |
 | Clean Docker builds | `.dockerignore` excludes `.env`, tests, caches, and VCS metadata from the build context |
 

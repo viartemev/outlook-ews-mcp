@@ -31,9 +31,17 @@ from exchangelib.errors import (
     ErrorExceededConnectionCount,
     ErrorFolderSavePropertyError,
     ErrorInternalServerTransientError,
+    ErrorInvalidId,
+    ErrorInvalidIdEmpty,
+    ErrorInvalidIdMalformed,
+    ErrorInvalidIdMalformedEwsLegacyIdFormat,
+    ErrorInvalidIdMonikerTooLong,
+    ErrorInvalidIdStoreObjectIdTooLong,
+    ErrorInvalidIdXml,
     ErrorIrresolvableConflict,
     ErrorItemNotFound,
     ErrorItemSavePropertyError,
+    ErrorNonExistentMailbox,
     ErrorServerBusy,
     ErrorTimeoutExpired,
     ErrorTooManyObjectsOpened,
@@ -115,6 +123,19 @@ _GUID_TIMEZONE_RE = re.compile(
 # synchronously underneath that access.
 _active_timezone_fallback: ContextVar[str | None] = ContextVar(
     "_active_timezone_fallback", default=None
+)
+
+#: EWS response codes meaning the id string itself is unusable: not stale, not
+#: someone else's -- the caller passed something that was never a valid id
+#: (truncated, retyped, invented). Retrying the same value can never succeed.
+_MALFORMED_ID_ERRORS = (
+    ErrorInvalidId,
+    ErrorInvalidIdEmpty,
+    ErrorInvalidIdMalformed,
+    ErrorInvalidIdMalformedEwsLegacyIdFormat,
+    ErrorInvalidIdMonikerTooLong,
+    ErrorInvalidIdStoreObjectIdTooLong,
+    ErrorInvalidIdXml,
 )
 
 #: Folder names callers may use for well-known folders -> the Account attribute
@@ -626,6 +647,16 @@ class BaseEWSBackend:
             raise self._map_exception(exc, item_id) from exc
 
     def _map_exception(self, exc: Exception, item_id: str | None = None) -> APIError:
+        mapped = self._classify_exception(exc, item_id)
+        # exchangelib raises one exception class per EWS ResponseCode, so the class
+        # name *is* the code: it tells the caller what Exchange objected to without
+        # echoing the message text, which can carry SOAP, addresses or hostnames.
+        # The bare base class carries no code of its own.
+        if isinstance(exc, ResponseMessageError) and type(exc) is not ResponseMessageError:
+            mapped.extra["exchange_code"] = type(exc).__name__
+        return mapped
+
+    def _classify_exception(self, exc: Exception, item_id: str | None) -> APIError:
         if isinstance(exc, APIError):
             return exc
         if isinstance(exc, UnauthorizedError):
@@ -668,6 +699,21 @@ class BaseEWSBackend:
                 return NotFoundError(item_id)
             logger.warning("Exchange item not found")
             return APIError("not_found", "item was not found")
+        if isinstance(exc, _MALFORMED_ID_ERRORS):
+            # An input error, not not_found: that code means a well-formed id that
+            # no longer resolves (deleted, moved), where listing again and retrying
+            # makes sense. Here only fixing the argument does.
+            return APIError(
+                "validation_error",
+                "not a valid Exchange id; pass ids verbatim as a listing or an earlier "
+                "result returned them, never shortened or retyped",
+                extra={"id": item_id} if item_id else None,
+            )
+        if isinstance(exc, ErrorNonExistentMailbox):
+            return APIError(
+                "not_found",
+                "mailbox does not exist on this Exchange server; check the mailbox address",
+            )
         if isinstance(exc, (ErrorItemSavePropertyError, ErrorFolderSavePropertyError)):
             # An invalid/read-only property in the save request -- not a concurrent-
             # edit conflict, so this must not be reported as ConflictError.
