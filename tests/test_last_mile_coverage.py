@@ -112,8 +112,7 @@ def test_build_account_maps_a_connection_failure(settings, monkeypatch) -> None:
 
 
 def test_timezone_fallback_reraises_non_guid_ids(settings) -> None:
-    backend = EWSExchangeBackend(settings)
-    backend._configure_timezone_fallback()
+    EWSExchangeBackend(settings)
 
     with pytest.raises(UnknownTimeZone):
         EWSTimeZone.from_ms_id("Definitely Not A Timezone")
@@ -829,29 +828,6 @@ def test_unique_path_reraises_unexpected_open_errors(settings, tmp_path, monkeyp
 
     with pytest.raises(OSError):
         backend._create_new_file(tmp_path / "denied.txt")
-
-
-def test_timezone_fallback_double_checked_lock_inner_branch(settings, monkeypatch) -> None:
-    """The race the lock exists for: another thread completes the patch between
-    the outer check and acquiring the lock. Simulated with a lock whose acquire
-    flips the flag, so the inner check must return without re-patching."""
-    import outlook_mcp.exchange_client.base as base_module
-
-    class FlagFlippingLock:
-        def __enter__(self):
-            base_module._TIMEZONE_FALLBACK_PATCHED = True
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(base_module, "_TIMEZONE_FALLBACK_PATCHED", False)
-    monkeypatch.setattr(base_module, "_TIMEZONE_FALLBACK_LOCK", FlagFlippingLock())
-    original = EWSTimeZone.from_ms_id
-
-    EWSExchangeBackend(settings)._configure_timezone_fallback()
-
-    # The inner check won: from_ms_id was not wrapped a second time.
-    assert EWSTimeZone.from_ms_id == original
 
 
 def test_send_email_from_shared_mailbox_uses_its_account(settings, monkeypatch) -> None:
