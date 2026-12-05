@@ -8,8 +8,8 @@ import pytest
 from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
-    CategorizeEmailRequest,
-    MarkEmailRequest,
+    BulkCategorizeEmailsRequest,
+    BulkMarkEmailsRequest,
     UpdateContactRequest,
     UpdateEventRequest,
 )
@@ -45,28 +45,28 @@ def test_mark_email_saves_real_ews_field_names_and_preserves_categories(settings
     )
     backend._account = _account_with_item(item)
 
-    request = MarkEmailRequest.model_validate({"id": "email-1", "read": True, "flag": "flagged"})
-    result = backend.mark_email(request)
+    request = BulkMarkEmailsRequest.model_validate(
+        {"ids": ["email-1"], "read": True, "flag": "flagged"}
+    )
+    backend.mark_emails(request)
 
     assert item.is_read is True
     assert item.flag_status == 2
     assert item.categories == ["Existing"]  # untouched, not overwritten by flag
     assert item.save_calls[-1]["update_fields"] == ["is_read", "flag_status"]
-    assert result.updated_fields == ["read", "flag"]
 
 
 def test_mark_email_empty_request_does_not_save(settings) -> None:
-    """An id-only MarkEmailRequest has nothing to change -- saving anyway would
+    """An id-only BulkMarkEmailsRequest has nothing to change -- saving anyway would
     still write every loaded field back via item.save(update_fields=None)."""
     backend = EWSExchangeBackend(settings)
     item = FakeSavableItem(id="email-1", is_read=False)
     backend._account = _account_with_item(item)
 
-    request = MarkEmailRequest.model_validate({"id": "email-1"})
-    result = backend.mark_email(request)
+    request = BulkMarkEmailsRequest.model_validate({"ids": ["email-1"]})
+    backend.mark_emails(request)
 
     assert item.save_calls == []
-    assert result.updated_fields == []
 
 
 def test_mark_email_flag_none_clears_status(settings) -> None:
@@ -74,8 +74,8 @@ def test_mark_email_flag_none_clears_status(settings) -> None:
     item = FakeSavableItem(id="email-1", flag_status=2)
     backend._account = _account_with_item(item)
 
-    request = MarkEmailRequest.model_validate({"id": "email-1", "flag": "none"})
-    backend.mark_email(request)
+    request = BulkMarkEmailsRequest.model_validate({"ids": ["email-1"], "flag": "none"})
+    backend.mark_emails(request)
 
     assert item.flag_status is None
     assert item.save_calls[-1]["update_fields"] == ["flag_status"]
@@ -88,15 +88,15 @@ def test_mark_email_saves_flag_dates_as_extended_properties(settings) -> None:
     item = FakeSavableItem(id="email-1")
     backend._account = _account_with_item(item, default_timezone=EWSTimeZone("UTC"))
 
-    request = MarkEmailRequest.model_validate(
+    request = BulkMarkEmailsRequest.model_validate(
         {
-            "id": "email-1",
+            "ids": ["email-1"],
             "flag": "flagged",
             "flag_start_date": "2026-08-01T09:00:00+00:00",
             "flag_due_date": "2026-08-10T18:00:00+00:00",
         }
     )
-    result = backend.mark_email(request)
+    backend.mark_emails(request)
 
     assert item.flag_status == 2
     assert item.flag_due_date == datetime(2026, 8, 10, 18, 0, tzinfo=UTC)
@@ -105,7 +105,6 @@ def test_mark_email_saves_flag_dates_as_extended_properties(settings) -> None:
         "flag_start_date",
         "flag_due_date",
     ]
-    assert result.updated_fields == ["flag", "flag_start_date", "flag_due_date"]
 
 
 def test_mark_email_flags_implicitly_when_given_only_a_due_date(settings) -> None:
@@ -117,19 +116,19 @@ def test_mark_email_flags_implicitly_when_given_only_a_due_date(settings) -> Non
     item = FakeSavableItem(id="email-1")
     backend._account = _account_with_item(item, default_timezone=EWSTimeZone("UTC"))
 
-    request = MarkEmailRequest.model_validate(
-        {"id": "email-1", "flag_due_date": "2026-08-10T18:00:00+00:00"}
+    request = BulkMarkEmailsRequest.model_validate(
+        {"ids": ["email-1"], "flag_due_date": "2026-08-10T18:00:00+00:00"}
     )
-    backend.mark_email(request)
+    backend.mark_emails(request)
 
     assert item.flag_status == 2
 
 
 def test_mark_email_rejects_a_due_date_before_its_start_date() -> None:
     with pytest.raises(ValueError, match="flag_due_date must not be earlier"):
-        MarkEmailRequest.model_validate(
+        BulkMarkEmailsRequest.model_validate(
             {
-                "id": "email-1",
+                "ids": ["email-1"],
                 "flag_start_date": "2026-08-10T18:00:00+00:00",
                 "flag_due_date": "2026-08-09T18:00:00+00:00",
             }
@@ -138,8 +137,8 @@ def test_mark_email_rejects_a_due_date_before_its_start_date() -> None:
 
 def test_mark_email_rejects_flag_dates_combined_with_flag_none() -> None:
     with pytest.raises(ValueError, match="cannot be combined with flag='none'"):
-        MarkEmailRequest.model_validate(
-            {"id": "email-1", "flag": "none", "flag_due_date": "2026-08-10T18:00:00+00:00"}
+        BulkMarkEmailsRequest.model_validate(
+            {"ids": ["email-1"], "flag": "none", "flag_due_date": "2026-08-10T18:00:00+00:00"}
         )
 
 
@@ -148,15 +147,14 @@ def test_categorize_email_set_replaces_every_category(settings) -> None:
     item = FakeSavableItem(id="email-1", categories=["Old"])
     backend._account = _account_with_item(item)
 
-    result = backend.categorize_email(
-        CategorizeEmailRequest.model_validate(
-            {"id": "email-1", "categories": ["Red", "Blue"], "mode": "set"}
+    backend.categorize_emails(
+        BulkCategorizeEmailsRequest.model_validate(
+            {"ids": ["email-1"], "categories": ["Red", "Blue"], "mode": "set"}
         )
     )
 
     assert item.categories == ["Red", "Blue"]
     assert item.save_calls[-1]["update_fields"] == ["categories"]
-    assert result.categories == ["Red", "Blue"]
 
 
 def test_categorize_email_set_empty_clears_the_property(settings) -> None:
@@ -165,12 +163,11 @@ def test_categorize_email_set_empty_clears_the_property(settings) -> None:
     item = FakeSavableItem(id="email-1", categories=["Old"])
     backend._account = _account_with_item(item)
 
-    result = backend.categorize_email(
-        CategorizeEmailRequest.model_validate({"id": "email-1", "categories": []})
+    backend.categorize_emails(
+        BulkCategorizeEmailsRequest.model_validate({"ids": ["email-1"], "categories": []})
     )
 
     assert item.categories is None
-    assert result.categories == []
 
 
 def test_categorize_email_add_is_case_insensitive_but_keeps_the_stored_spelling(
@@ -180,14 +177,13 @@ def test_categorize_email_add_is_case_insensitive_but_keeps_the_stored_spelling(
     item = FakeSavableItem(id="email-1", categories=["Important"])
     backend._account = _account_with_item(item)
 
-    result = backend.categorize_email(
-        CategorizeEmailRequest.model_validate(
-            {"id": "email-1", "categories": ["important", "Later"], "mode": "add"}
+    backend.categorize_emails(
+        BulkCategorizeEmailsRequest.model_validate(
+            {"ids": ["email-1"], "categories": ["important", "Later"], "mode": "add"}
         )
     )
 
     assert item.categories == ["Important", "Later"]
-    assert result.categories == ["Important", "Later"]
 
 
 def test_categorize_email_remove_is_case_insensitive(settings) -> None:
@@ -195,9 +191,9 @@ def test_categorize_email_remove_is_case_insensitive(settings) -> None:
     item = FakeSavableItem(id="email-1", categories=["Important", "Later"])
     backend._account = _account_with_item(item)
 
-    backend.categorize_email(
-        CategorizeEmailRequest.model_validate(
-            {"id": "email-1", "categories": ["IMPORTANT"], "mode": "remove"}
+    backend.categorize_emails(
+        BulkCategorizeEmailsRequest.model_validate(
+            {"ids": ["email-1"], "categories": ["IMPORTANT"], "mode": "remove"}
         )
     )
 
@@ -209,20 +205,20 @@ def test_categorize_email_does_not_save_an_unchanged_list(settings) -> None:
     item = FakeSavableItem(id="email-1", categories=["Important"])
     backend._account = _account_with_item(item)
 
-    result = backend.categorize_email(
-        CategorizeEmailRequest.model_validate(
-            {"id": "email-1", "categories": ["Nope"], "mode": "remove"}
+    backend.categorize_emails(
+        BulkCategorizeEmailsRequest.model_validate(
+            {"ids": ["email-1"], "categories": ["Nope"], "mode": "remove"}
         )
     )
 
     assert item.save_calls == []
-    assert result.updated_fields == []
-    assert result.categories == ["Important"]
 
 
 def test_categorize_email_rejects_an_empty_add(settings) -> None:
     with pytest.raises(ValueError, match="must not be empty when mode is 'add'"):
-        CategorizeEmailRequest.model_validate({"id": "email-1", "categories": [], "mode": "add"})
+        BulkCategorizeEmailsRequest.model_validate(
+            {"ids": ["email-1"], "categories": [], "mode": "add"}
+        )
 
 
 def test_update_event_saves_real_ews_field_names(settings) -> None:

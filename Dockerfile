@@ -4,8 +4,13 @@
 FROM ghcr.io/astral-sh/uv:latest@sha256:4a1f3666816dafadd20ceb71eac9a7d56d7ef30279f7d64048519ab901ada336 AS uv
 
 # python:3.12-slim -- the newest version the CI test matrix covers; keep in sync.
-FROM python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de AS builder
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS builder
 COPY --from=uv /uv /uvx /bin/
+
+# .git is not in the build context, so the version is passed in (CI derives it
+# from the release tag) and handed to setuptools-scm.
+ARG VERSION=0.0.0
+ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
@@ -15,7 +20,14 @@ COPY src ./src
 # image always installs exactly what CI tested and pip-audit scanned.
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+ARG VERSION=0.0.0
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="outlook-ews-mcp" \
+      org.opencontainers.image.source="https://github.com/viartemev/outlook-ews-mcp" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 RUN groupadd --gid 1000 outlook-mcp && useradd --uid 1000 --gid outlook-mcp --create-home outlook-mcp
 
 WORKDIR /app

@@ -4,7 +4,8 @@ import logging
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -184,15 +185,13 @@ class BaseEWSBackend:
             max_connections=self.settings.mcp_max_concurrency + 1,
         )
         access_type = IMPERSONATION if auth.impersonate_as else DELEGATE
-        try:
+        with self._ews_errors():
             account = Account(
                 primary_smtp_address=auth.primary_smtp_address,
                 config=config,
                 autodiscover=False,
                 access_type=access_type,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         self._configure_protocol(account.protocol)
         return account
 
@@ -217,15 +216,13 @@ class BaseEWSBackend:
             primary = self.account
             auth = build_auth_context(self.settings)
             access_type = IMPERSONATION if auth.impersonate_as else DELEGATE
-            try:
+            with self._ews_errors():
                 other = Account(
                     primary_smtp_address=mailbox,
                     config=primary.protocol.config,
                     autodiscover=False,
                     access_type=access_type,
                 )
-            except Exception as exc:  # noqa: BLE001
-                raise self._map_exception(exc) from exc
             self._configure_protocol(other.protocol)
             self._other_accounts[key] = other
             # Account objects retain folder hierarchy caches. Keep the convenience
@@ -381,7 +378,7 @@ class BaseEWSBackend:
             except ResponseMessageError:
                 # No archive mailbox configured for this account.
                 return account.root
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise self._map_exception(exc) from exc
 
         by_id = self._get_folder_by_id(value)
@@ -405,7 +402,7 @@ class BaseEWSBackend:
                 candidates.append((named, parts[1:]))
         try:
             candidates.append((account.root.tois, parts))
-        except Exception:  # noqa: BLE001
+        except Exception:
             # Not every mailbox exposes TOIS, or grants access to it.
             logger.debug("Top of Information Store is unavailable; falling back to root")
         candidates.append((account.root, parts))
@@ -417,17 +414,15 @@ class BaseEWSBackend:
         raise NotFoundError(value)
 
     def _builtin_folder(self, account: Account, name: str) -> Folder:
-        try:
+        with self._ews_errors():
             return getattr(account, _BUILTIN_FOLDERS[name])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def _walk_child_folders(self, start: Folder, parts: list[str]) -> Folder | None:
         current = start
         for part in parts:
             try:
                 children = current.children
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return None
             next_folder = next(
                 (child for child in children if child.name.lower() == part.lower()),
@@ -452,7 +447,7 @@ class BaseEWSBackend:
         candidates: list[Folder] = []
         try:
             candidates.append(account.root.tois)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("Top of Information Store is unavailable; falling back to root")
         candidates.append(account.root)
         return candidates
@@ -473,7 +468,7 @@ class BaseEWSBackend:
             # found, ...) -- safe to treat as "not an id" and fall through to a
             # path-based lookup.
             return None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # A failure of the GetFolder call itself (auth, network, throttling) is not
             # scoped to this one id and must propagate rather than fall through to a
             # path-based lookup that can only ever produce a misleading not_found.
@@ -511,7 +506,7 @@ class BaseEWSBackend:
             item = next(target_account.fetch(**fetch_kwargs))
         except StopIteration as exc:
             raise NotFoundError(item_id) from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise self._map_exception(exc, item_id=item_id) from exc
         if isinstance(item, Exception):
             raise self._map_exception(item, item_id=item_id)
@@ -615,6 +610,21 @@ class BaseEWSBackend:
             return value
         return EWSDateTime.from_datetime(value)
 
+    @contextmanager
+    def _ews_errors(self, item_id: str | None = None) -> Iterator[None]:
+        """Re-raise anything escaping the block as an APIError (see _map_exception).
+
+        An APIError raised inside the block passes through untouched: wrapping it
+        with ``raise err from err`` would make it its own __cause__, a cycle that
+        walks of the cause chain never leave.
+        """
+        try:
+            yield
+        except APIError:
+            raise
+        except Exception as exc:
+            raise self._map_exception(exc, item_id) from exc
+
     def _map_exception(self, exc: Exception, item_id: str | None = None) -> APIError:
         if isinstance(exc, APIError):
             return exc
@@ -704,12 +714,10 @@ class BaseEWSBackend:
     def ping(self) -> PingResult:
         started = datetime.now(UTC)
         account = self.account
-        try:
+        with self._ews_errors():
             inbox = account.inbox
             count = inbox.total_count
             del count
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         latency_ms = round((datetime.now(UTC) - started).total_seconds() * 1000)
         parsed = urlparse(self.settings.exchange_server)
         version = getattr(getattr(account.protocol, "version", None), "api_version", None)

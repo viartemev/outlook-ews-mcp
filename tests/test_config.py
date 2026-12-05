@@ -139,6 +139,11 @@ def test_attachment_root_must_be_absolute():
         Settings(_env_file=None, **_kwargs(EXCHANGE_ATTACHMENT_ROOT="relative/path"))
 
 
+def test_log_file_must_not_be_a_directory(tmp_path):
+    with pytest.raises(ValidationError, match="LOG_FILE is a directory"):
+        Settings(_env_file=None, **_kwargs(LOG_FILE=str(tmp_path)))
+
+
 def test_tls_verify_defaults_to_system_store():
     settings = Settings(_env_file=None, **_kwargs())
 

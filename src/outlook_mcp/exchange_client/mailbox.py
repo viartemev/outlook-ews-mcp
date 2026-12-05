@@ -46,10 +46,8 @@ def _level(permissions: Any, field: str) -> str:
 
 class MailboxSettingsMixin(BaseEWSBackend):
     def list_delegates(self) -> list[DelegateInfo]:
-        try:
+        with self._ews_errors():
             delegates = self.account.delegates
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         result: list[DelegateInfo] = []
         for delegate in delegates:
             user = getattr(delegate, "user_id", None)
@@ -73,10 +71,8 @@ class MailboxSettingsMixin(BaseEWSBackend):
         return result
 
     def get_out_of_office(self) -> OutOfOfficeSettings:
-        try:
+        with self._ews_errors():
             oof = self.account.oof_settings
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         state = _STATE_FROM_EWS.get(getattr(oof, "state", "Disabled"), "disabled")
         audience = _AUDIENCE_FROM_EWS.get(getattr(oof, "external_audience", "All"), "all")
         return OutOfOfficeSettings(
@@ -98,10 +94,8 @@ class MailboxSettingsMixin(BaseEWSBackend):
         if request.start is not None and request.end is not None:
             kwargs["start"] = self._to_ews_datetime(request.start)
             kwargs["end"] = self._to_ews_datetime(request.end)
-        try:
+        with self._ews_errors():
             self.account.oof_settings = OofSettings(**kwargs)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         # Do not turn a successful mutation into an apparent failure by issuing a
         # second, fallible read. Retrying after such a false negative is unsafe.
         return request
@@ -190,10 +184,8 @@ class MailboxSettingsMixin(BaseEWSBackend):
         )
 
     def list_inbox_rules(self) -> list[InboxRule]:
-        try:
+        with self._ews_errors():
             rules = list(GetInboxRules(account=self.account).call())
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         result: list[InboxRule] = []
         for rule in rules:
             if isinstance(rule, Exception):
@@ -216,23 +208,19 @@ class MailboxSettingsMixin(BaseEWSBackend):
 
     def create_inbox_rule(self, request: CreateInboxRuleRequest) -> InboxRule:
         rule = self._rule_from_request(request)
-        try:
+        with self._ews_errors():
             self._consume_rule_service(
                 CreateInboxRule(account=self.account).call(
                     rule=rule, remove_outlook_rule_blob=request.remove_outlook_rule_blob
                 )
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         # CreateInboxRule returns no id. A follow-up list is not authoritative
         # (display names are not unique) and can fail after the mutation succeeded.
         return self._rule_to_model(rule)
 
     def update_inbox_rule(self, request: UpdateInboxRuleRequest) -> InboxRule:
-        try:
+        with self._ews_errors():
             rules = list(GetInboxRules(account=self.account).call())
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         for rule in rules:
             if isinstance(rule, Exception) or rule is None:
                 continue
@@ -244,26 +232,22 @@ class MailboxSettingsMixin(BaseEWSBackend):
                     rule.is_enabled = request.is_enabled
                 if request.priority is not None:
                     rule.priority = request.priority
-                try:
+                with self._ews_errors():
                     self._consume_rule_service(
                         SetInboxRule(account=self.account).call(
                             rule=rule,
                             remove_outlook_rule_blob=request.remove_outlook_rule_blob,
                         )
                     )
-                except Exception as exc:  # noqa: BLE001
-                    raise self._map_exception(exc) from exc
                 return self._rule_to_model(rule)
         raise NotFoundError(request.id)
 
     def delete_inbox_rule(self, request: DeleteInboxRuleRequest) -> ActionResult:
         rule = Rule(id=request.id)
-        try:
+        with self._ews_errors():
             self._consume_rule_service(
                 DeleteInboxRule(account=self.account).call(
                     rule=rule, remove_outlook_rule_blob=request.remove_outlook_rule_blob
                 )
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return ActionResult(id=request.id, status="deleted")

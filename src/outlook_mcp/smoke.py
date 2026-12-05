@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .config import get_settings
 from .exchange_client import ExchangeClient, build_default_backend
-from .models import ListEmailsRequest, ListEventsRequest
+from .models import ListEventsRequest, SearchEmailsRequest
 
 
 def _env_flag(name: str) -> bool:
@@ -53,7 +53,7 @@ def main() -> None:
     end = start + timedelta(days=7)
     inbox = [
         item.model_dump(mode="json", by_alias=True)
-        for item in client.list_emails(ListEmailsRequest(limit=5))
+        for item in client.search_emails(SearchEmailsRequest(limit=5))
     ]
     events = [
         item.model_dump(mode="json", by_alias=True)

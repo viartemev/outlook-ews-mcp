@@ -125,6 +125,13 @@ class Settings(BaseSettings):
             raise ValueError("EXCHANGE_ATTACHMENT_ROOT must be an absolute path")
         return value
 
+    @field_validator("log_file")
+    @classmethod
+    def _log_file_must_not_be_a_directory(cls, value: Path | None) -> Path | None:
+        if value is not None and value.is_dir():
+            raise ValueError(f"LOG_FILE is a directory, not a file: {value}")
+        return value
+
     @field_validator("exchange_ca_bundle")
     @classmethod
     def _ca_bundle_must_exist(cls, value: Path | None) -> Path | None:
@@ -156,7 +163,7 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _require_http_auth_token(self) -> "Settings":
+    def _require_http_auth_token(self) -> Settings:
         if self.mcp_transport != "stdio" and self.mcp_http_auth_token is None:
             raise ValueError(
                 f"MCP_TRANSPORT={self.mcp_transport} exposes the mailbox over HTTP and "

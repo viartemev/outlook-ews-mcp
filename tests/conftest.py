@@ -22,7 +22,6 @@ from outlook_mcp.models import (
     BulkResult,
     CalendarEvent,
     CalendarInfo,
-    CategorizeEmailRequest,
     CategoryUsage,
     ContactFull,
     ContactSummary,
@@ -34,8 +33,6 @@ from outlook_mcp.models import (
     DelegateInfo,
     DeleteAttachmentRequest,
     DeleteContactRequest,
-    DeleteEmailRequest,
-    DeleteEventRequest,
     DeleteFolderRequest,
     DeleteInboxRuleRequest,
     DraftEmailRequest,
@@ -44,29 +41,26 @@ from outlook_mcp.models import (
     EmailMimeResult,
     EmailSummary,
     FindFreeSlotsRequest,
-    FolderActionRequest,
     FolderInfo,
     ForwardEmailRequest,
     FreeSlot,
     GetAttachmentRequest,
     GetContactRequest,
     GetEmailMimeRequest,
-    GetEmailRequest,
+    GetEmailsRequest,
+    GetEmailsResult,
     GetEventRequest,
     GetThreadRequest,
     InboxRule,
     ListCategoriesRequest,
-    ListEmailsRequest,
     ListEventsRequest,
     ListFoldersRequest,
     ListRoomsRequest,
     MailboxInfo,
-    MarkEmailRequest,
     OutOfOfficeSettings,
     PingResult,
     RenameFolderRequest,
     ReplyEmailRequest,
-    RespondToInviteRequest,
     RoomInfo,
     RoomListInfo,
     SearchContactsRequest,
@@ -134,32 +128,38 @@ class FakeExchangeBackend:
     def set_out_of_office(self, request: OutOfOfficeSettings) -> OutOfOfficeSettings:
         return request
 
-    def list_emails(self, request: ListEmailsRequest) -> list[EmailSummary]:
+    def search_emails(self, request: SearchEmailsRequest) -> list[EmailSummary]:
         return [
             EmailSummary(
                 id="email-1",
-                subject=request.subject or "Hello",
+                subject=request.subject or request.query or request.aqs or "Hello",
                 **{"from": {"email": "sender@example.com", "name": "Sender"}},
                 date=datetime(2026, 4, 7, 10, 0, tzinfo=UTC),
                 is_read=not request.unread_only,
                 has_attachments=bool(request.has_attachments),
-                preview="preview",
+                preview="preview"[: request.preview_chars],
+                recipient_role=request.recipient_role,
             )
         ]
 
-    def get_email(self, request: GetEmailRequest) -> EmailFull:
-        return EmailFull(
-            id=request.id,
-            subject="Hello",
-            **{"from": {"email": "sender@example.com", "name": "Sender"}},
-            to=[EmailAddress(email="user@example.com", name="User")],
-            date=datetime(2026, 4, 7, 10, 0, tzinfo=UTC),
-            is_read=True,
-            has_attachments=False,
-            preview="preview",
-            body_text="Body",
-            conversation_id="conv-1",
-            headers={"X-Test": "1"} if request.include_headers else {},
+    def get_emails(self, request: GetEmailsRequest) -> GetEmailsResult:
+        return GetEmailsResult(
+            emails=[
+                EmailFull(
+                    id=item_id,
+                    subject="Hello",
+                    **{"from": {"email": "sender@example.com", "name": "Sender"}},
+                    to=[EmailAddress(email="user@example.com", name="User")],
+                    date=datetime(2026, 4, 7, 10, 0, tzinfo=UTC),
+                    is_read=True,
+                    has_attachments=False,
+                    preview="preview",
+                    body_text="Body",
+                    conversation_id="conv-1",
+                    headers={"X-Test": "1"} if request.include_headers else {},
+                )
+                for item_id in request.ids
+            ]
         )
 
     def get_email_mime(self, request: GetEmailMimeRequest) -> EmailMimeResult:
@@ -191,11 +191,6 @@ class FakeExchangeBackend:
             messages=messages,
         )
 
-    def search_emails(self, request: SearchEmailsRequest) -> list[EmailSummary]:
-        return self.list_emails(
-            ListEmailsRequest(subject=request.query or request.aqs, limit=request.limit)
-        )
-
     def send_email(self, request: SendEmailRequest) -> SendResult:
         return SendResult(id=None, status="submitted")
 
@@ -204,26 +199,6 @@ class FakeExchangeBackend:
 
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
         return SendResult(id=None, status="submitted")
-
-    def move_email(self, request: FolderActionRequest) -> ActionResult:
-        return ActionResult(id=request.id, status="moved", new_folder=request.folder)
-
-    def copy_email(self, request: FolderActionRequest) -> ActionResult:
-        return ActionResult(
-            id=request.id,
-            status="copied",
-            new_folder=request.folder,
-            new_id="email-copy-1",
-        )
-
-    def delete_email(self, request: DeleteEmailRequest) -> ActionResult:
-        return ActionResult(id=request.id, status="deleted")
-
-    def mark_email(self, request: MarkEmailRequest) -> ActionResult:
-        updated_fields = [
-            field for field in ["read", "flag", "importance"] if getattr(request, field) is not None
-        ]
-        return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
 
     def move_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         return BulkResult(
@@ -247,21 +222,6 @@ class FakeExchangeBackend:
 
     def categorize_emails(self, request: BulkCategorizeEmailsRequest) -> BulkResult:
         return BulkResult(succeeded=[BulkItemResult(id=item_id) for item_id in request.ids])
-
-    def categorize_email(self, request: CategorizeEmailRequest) -> ActionResult:
-        existing = ["Existing"]
-        if request.mode == "set":
-            categories = list(request.categories)
-        elif request.mode == "add":
-            categories = existing + [name for name in request.categories if name not in existing]
-        else:
-            categories = [name for name in existing if name not in request.categories]
-        return ActionResult(
-            id=request.id,
-            status="updated",
-            updated_fields=["categories"],
-            categories=categories,
-        )
 
     def list_categories(self, request: ListCategoriesRequest) -> list[CategoryUsage]:
         return [
@@ -364,12 +324,6 @@ class FakeExchangeBackend:
             if getattr(request, field) is not None
         ]
         return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-
-    def delete_event(self, request: DeleteEventRequest) -> ActionResult:
-        return ActionResult(id=request.id, status="deleted")
-
-    def respond_to_invite(self, request: RespondToInviteRequest) -> ActionResult:
-        return ActionResult(id=request.id, status=request.response)
 
     def delete_events(self, request: BulkDeleteEventsRequest) -> BulkResult:
         return BulkResult(succeeded=[BulkItemResult(id=item_id) for item_id in request.ids])

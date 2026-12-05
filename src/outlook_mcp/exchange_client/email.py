@@ -10,6 +10,7 @@ import tempfile
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -24,7 +25,13 @@ from exchangelib.errors import (
 from exchangelib.extended_properties import ExtendedProperty, Flag
 from exchangelib.fields import InvalidField, InvalidFieldForVersion
 from exchangelib.folders import FolderCollection
-from exchangelib.items import HARD_DELETE, MOVE_TO_DELETED_ITEMS
+from exchangelib.items import (
+    HARD_DELETE,
+    MESSAGE_ITEM_CLASSES,
+    MOVE_TO_DELETED_ITEMS,
+    Item,
+    MeetingMessage,
+)
 from exchangelib.properties import ConversationId, ItemId
 
 from ..errors import APIError, NotFoundError
@@ -41,28 +48,24 @@ from ..models import (
     BulkMarkEmailsRequest,
     BulkMoveEmailsRequest,
     BulkResult,
-    CategorizeEmailRequest,
     CategoryUsage,
     CreateFolderRequest,
     CreateReplyDraftRequest,
     DeleteAttachmentRequest,
-    DeleteEmailRequest,
     DeleteFolderRequest,
     DraftEmailRequest,
     EmailFull,
     EmailMimeResult,
     EmailSummary,
-    FolderActionRequest,
     FolderInfo,
     ForwardEmailRequest,
     GetAttachmentRequest,
     GetEmailMimeRequest,
-    GetEmailRequest,
+    GetEmailsRequest,
+    GetEmailsResult,
     GetThreadRequest,
     ListCategoriesRequest,
-    ListEmailsRequest,
     ListFoldersRequest,
-    MarkEmailRequest,
     Mention,
     RenameFolderRequest,
     ReplyEmailRequest,
@@ -110,17 +113,41 @@ class MentionHeader(ExtendedProperty):
     property_type = "String"
 
 
-for _field_name, _field_cls in (
-    ("flag_status", Flag),
-    ("flag_start_date", FlagStartDate),
-    ("flag_due_date", FlagDueDate),
-    ("mcp_submission_id", SubmissionId),
-    ("x_mentions", MentionHeader),
-):
+class MessageToMe(ExtendedProperty):
+    """PidTagMessageToMe -- set by the store on delivery when the mailbox owner
+    is a direct To recipient (not via a distribution list)."""
+
+    property_tag = 0x0057
+    property_type = "Boolean"
+
+
+class MessageCcMe(ExtendedProperty):
+    """PidTagMessageCcMe -- same as MessageToMe, for Cc."""
+
+    property_tag = 0x0058
+    property_type = "Boolean"
+
+
+def _register(item_cls: type, field_name: str, field_cls: type[ExtendedProperty]) -> None:
     try:
-        Message.get_field_by_fieldname(_field_name)
+        item_cls.get_field_by_fieldname(field_name)  # type: ignore[attr-defined]
     except InvalidField:
-        Message.register(_field_name, _field_cls)
+        item_cls.register(field_name, field_cls)  # type: ignore[attr-defined]
+
+
+_MAIL_ITEM_TYPES = (*MESSAGE_ITEM_CLASSES, MeetingMessage)
+for _item_cls in _MAIL_ITEM_TYPES:
+    for _field_name, _field_cls in (
+        ("flag_status", Flag),
+        ("flag_start_date", FlagStartDate),
+        ("flag_due_date", FlagDueDate),
+        ("to_me", MessageToMe),
+        ("cc_me", MessageCcMe),
+    ):
+        _register(_item_cls, _field_name, _field_cls)
+
+_register(Message, "mcp_submission_id", SubmissionId)
+_register(Message, "x_mentions", MentionHeader)
 
 #: PidTagFlagStatus values: None = not flagged, 1 = completed, 2 = flagged.
 _FLAG_STATUS = {"flagged": 2, "complete": 1, "none": None}
@@ -153,17 +180,69 @@ _EMAIL_SUMMARY_FIELDS = (
     "importance",
     "categories",
     "conversation_id",
+    "to_me",
+    "cc_me",
 )
 
 
-def _summary_fields(include_preview: bool) -> tuple[str, ...]:
-    """The listing projection, plus the body only when a preview was asked for.
+_EMAIL_PREVIEW_BUDGET = 12_000
+_EMAIL_BATCH_BODY_BUDGET = 100_000
 
-    EWS has no preview-sized body field exchangelib can request, so a preview
-    means downloading every listed message's *entire* text body only to keep its
-    first 200 characters -- megabytes for a page of long threads or newsletters.
-    """
-    return (*_EMAIL_SUMMARY_FIELDS, "text_body") if include_preview else _EMAIL_SUMMARY_FIELDS
+
+class _BodyText(HTMLParser):
+    _BLOCK_TAGS = {
+        "br",
+        "blockquote",
+        "div",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "li",
+        "p",
+        "pre",
+        "table",
+        "tr",
+    }
+    _HIDDEN_TAGS = {"head", "script", "style"}
+    _CELL_TAGS = {"td", "th"}
+    _PADDING = " \u200b\u200c\u200d\u2060\ufeff"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._HIDDEN_TAGS:
+            self.hidden += 1
+        elif tag in self._BLOCK_TAGS:
+            self.handle_data("\n")
+        elif tag in self._CELL_TAGS:
+            self.handle_data(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._HIDDEN_TAGS:
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in self._BLOCK_TAGS:
+            self.handle_data("\n")
+        elif tag in self._CELL_TAGS:
+            self.handle_data(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(data)
+
+    @classmethod
+    def from_html(cls, html: str) -> str:
+        parser = cls()
+        parser.feed(html)
+        parser.close()
+        lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+        return "\n".join(line for line in lines if line.strip(cls._PADDING))
 
 
 #: What get_thread's candidate pass actually reads: enough to dedup across
@@ -224,7 +303,7 @@ def normalize_subject(value: str | None) -> str:
 
 
 class EmailOperationsMixin(BaseEWSBackend):
-    def _to_email_summary(self, item: Any) -> EmailSummary:
+    def _to_email_summary(self, item: Any, *, preview: str = "") -> EmailSummary:
         return EmailSummary(
             id=item.id,
             subject=item.subject or "",
@@ -239,10 +318,17 @@ class EmailOperationsMixin(BaseEWSBackend):
             or datetime.now(UTC),
             is_read=bool(getattr(item, "is_read", False)),
             has_attachments=bool(getattr(item, "has_attachments", False)),
-            preview=self._preview(item),
+            preview=preview,
             importance=self._normalize_importance(getattr(item, "importance", None)),
             categories=list(getattr(item, "categories", None) or []),
             conversation_id=getattr(getattr(item, "conversation_id", None), "id", None),
+            recipient_role=(
+                "to"
+                if getattr(item, "to_me", None)
+                else "cc"
+                if getattr(item, "cc_me", None)
+                else None
+            ),
         )
 
     def _attachment_metadata(self, attachment: Any) -> Attachment:
@@ -254,18 +340,54 @@ class EmailOperationsMixin(BaseEWSBackend):
             downloadable=not isinstance(attachment, ItemAttachment),
         )
 
-    def _to_email_full(self, item: Any, include_headers: bool = False) -> EmailFull:
-        body_text, body_html = self._extract_message_body(item)
-        max_chars = self.settings.email_body_max_chars
-        truncated = False
-        if len(body_text) > max_chars:
-            body_text = body_text[:max_chars]
-            truncated = True
-        if body_html is not None and len(body_html) > max_chars:
-            body_html = body_html[:max_chars]
-            truncated = True
+    def _email_body_fields(self, *, unique: bool = False, html: bool = False) -> tuple[str, ...]:
+        version = getattr(self.account, "version", None)
+        fields = ["body"] if html else []
+        if version is None or Message.get_field_by_fieldname("text_body").supports_version(version):
+            fields.append("text_body")
+        elif not html:
+            fields.append("body")
+        if unique and (
+            version is None
+            or Message.get_field_by_fieldname("unique_body").supports_version(version)
+        ):
+            fields.append("unique_body")
+        return tuple(fields)
+
+    def _email_body(self, item: Any, *, unique: bool) -> tuple[str, str | None]:
+        if unique and (body := getattr(item, "unique_body", None)):
+            if isinstance(body, HTMLBody):
+                text = _BodyText.from_html(body)
+                if text:
+                    return text, str(body)
+            else:
+                return str(body), None
+        text, html = self._extract_message_body(item)
+        if html is not None and not getattr(item, "text_body", None):
+            text = _BodyText.from_html(html)
+        return text, html
+
+    def _to_email_full(
+        self,
+        item: Any,
+        *,
+        include_headers: bool = False,
+        include_html: bool = True,
+        unique_body: bool = False,
+        max_body_chars: int | None = None,
+        budget: int | None = None,
+    ) -> EmailFull:
+        text, html = self._email_body(item, unique=unique_body)
+        max_chars = max_body_chars or self.settings.email_body_max_chars
+        text_limit = max_chars if budget is None else min(max_chars, budget)
+        body_text = text[:text_limit]
+        html_limit = max_chars if budget is None else min(max_chars, budget - len(body_text))
+        body_html = html[:html_limit] if include_html and html is not None else None
+        truncated = len(text) > len(body_text) or (
+            body_html is not None and html is not None and len(html) > len(body_html)
+        )
         return EmailFull(
-            **self._to_email_summary(item).model_dump(by_alias=True),
+            **self._to_email_summary(item, preview=body_text[:200]).model_dump(by_alias=True),
             to=self._recipients(getattr(item, "to_recipients", None)),
             cc=self._recipients(getattr(item, "cc_recipients", None)),
             bcc=self._recipients(getattr(item, "bcc_recipients", None)),
@@ -279,10 +401,6 @@ class EmailOperationsMixin(BaseEWSBackend):
             ),
             truncated=truncated,
         )
-
-    def _preview(self, item: Any) -> str:
-        text, _ = self._extract_message_body(item)
-        return text[:200]
 
     def _with_signature(self, body: str, body_type: str, include: bool) -> str:
         """Append the configured signature; html bodies get the html signature only,
@@ -512,46 +630,48 @@ class EmailOperationsMixin(BaseEWSBackend):
                 index += 1
                 candidate = path.with_name(f"{stem}-{index}{suffix}")
 
-    def list_emails(self, request: ListEmailsRequest) -> list[EmailSummary]:
-        folder = self._resolve_folder(request.folder)
-        qs = (
-            folder.all()
-            .only(*_summary_fields(request.include_preview))
-            .order_by("-datetime_received")
+    def get_emails(self, request: GetEmailsRequest) -> GetEmailsResult:
+        fields = (
+            *_EMAIL_SUMMARY_FIELDS,
+            "to_recipients",
+            "cc_recipients",
+            "bcc_recipients",
+            "attachments",
+            *self._email_body_fields(unique=request.unique_body, html=request.include_html),
         )
-        filters: dict[str, Any] = {}
-        if request.from_address:
-            # 'author' is a MailboxField, not an IndexedField, so EWS only supports filtering
-            # the field as a whole (exact match against the address) -- '__email_address' is
-            # not a valid subfield path.
-            filters["author__iexact"] = str(request.from_address)
-        if request.subject:
-            filters["subject__icontains"] = request.subject
-        if request.since:
-            filters["datetime_received__gte"] = datetime.combine(
-                request.since, datetime.min.time(), tzinfo=self.account.default_timezone
-            )
-        if request.before:
-            filters["datetime_received__lt"] = datetime.combine(
-                request.before + timedelta(days=1),
-                datetime.min.time(),
-                tzinfo=self.account.default_timezone,
-            )
-        if request.unread_only:
-            filters["is_read"] = False
-        if request.has_attachments is not None:
-            filters["has_attachments"] = request.has_attachments
-        if filters:
-            qs = qs.filter(**filters)
-        try:
-            items = list(qs[request.offset : request.offset + request.limit])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
-        return [self._to_email_summary(item) for item in items]
+        if request.include_headers:
+            fields += ("headers",)
 
-    def get_email(self, request: GetEmailRequest) -> EmailFull:
-        item = self._fetch_item(request.id, expected_type=Message)
-        return self._to_email_full(item, include_headers=request.include_headers)
+        batch = GetEmailsResult()
+        budget = _EMAIL_BATCH_BODY_BUDGET
+        with self._ews_errors():
+            results = self.account.fetch(
+                ids=[ItemId(id=item_id, changekey=None) for item_id in request.ids],
+                only_fields=fields,
+            )
+            for item_id in request.ids:
+                item = next(results, None)
+                if isinstance(item, _MAIL_ITEM_TYPES):
+                    email = self._to_email_full(
+                        item,
+                        include_headers=request.include_headers,
+                        include_html=request.include_html,
+                        unique_body=request.unique_body,
+                        max_body_chars=request.max_body_chars,
+                        budget=budget,
+                    )
+                    budget -= len(email.body_text) + len(email.body_html or "")
+                    batch.emails.append(email)
+                else:
+                    error = (
+                        self._map_exception(item, item_id=item_id)
+                        if isinstance(item, Exception)
+                        else NotFoundError(item_id)
+                    )
+                    batch.failed.append(
+                        BulkItemFailure(id=item_id, error=error.code, message=error.message)
+                    )
+        return batch
 
     #: Standard EWS folder class for mail folders; excludes calendar/contacts/tasks
     #: folders when a search walks the whole mailbox.
@@ -562,7 +682,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         subject: str | None = None
         anchor: Any = None
         if request.id:
-            anchor = self._fetch_item(request.id, expected_type=Message)
+            anchor = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
             conversation_id = getattr(getattr(anchor, "conversation_id", None), "id", None)
             subject = anchor.subject or ""
 
@@ -612,16 +732,15 @@ class EmailOperationsMixin(BaseEWSBackend):
         if not need:
             return selected
         fetched: dict[str, Any] = {}
-        try:
+        with self._ews_errors():
             ids = [ItemId(id=item.id, changekey=None) for item in need]
             for result in self.account.fetch(ids=ids):
                 if isinstance(result, ErrorItemNotFound):
                     continue
                 if isinstance(result, Exception):
                     raise result
-                fetched[result.id] = result
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
+                if not isinstance(result, Item) or isinstance(result, _MAIL_ITEM_TYPES):
+                    fetched[result.id] = result
         full_items = []
         for item in selected:
             if item is anchor:
@@ -649,7 +768,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     "falling back to a subject match",
                     type(exc).__name__,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 # Anything else -- throttling, auth, a transient timeout -- says
                 # nothing about whether the restriction is supported. Surface it
                 # like the rest of the module does instead of quietly returning a
@@ -659,15 +778,13 @@ class EmailOperationsMixin(BaseEWSBackend):
         normalized = normalize_subject(subject)
         if not normalized:
             return []
-        try:
+        with self._ews_errors():
             qs = (
                 folder.filter(subject__icontains=normalized)
                 .only(*_THREAD_CANDIDATE_FIELDS)
                 .order_by("-datetime_received")
             )
             items = list(qs[:limit])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         # icontains also matches subjects that merely embed this one.
         target = normalized.casefold()
         return [item for item in items if normalize_subject(item.subject).casefold() == target]
@@ -682,58 +799,101 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def search_emails(self, request: SearchEmailsRequest) -> list[EmailSummary]:
         searchable: Folder | FolderCollection
-        try:
-            if request.folder:
-                searchable = self._resolve_folder(request.folder)
+        with self._ews_errors():
+            if request.folder.casefold() in {"all", "*"}:
+                folders = [
+                    folder
+                    for folder in self.account.root.walk()
+                    if getattr(folder, "folder_class", None) == self._MAIL_FOLDER_CLASS
+                ]
+                if not folders:
+                    return []
+                searchable = FolderCollection(account=self.account, folders=folders)
             else:
-                # See list_calendars() for why walk() is fine here: with no folder given we
-                # must discover every mail folder, which has no id to feed _get_folder_by_id,
-                # and walk() is a single cached Deep-traversal call, not one call per folder.
-                searchable = FolderCollection(
-                    account=self.account,
-                    folders=[
-                        folder
-                        for folder in self.account.root.walk()
-                        if getattr(folder, "folder_class", None) == self._MAIL_FOLDER_CLASS
-                    ],
-                )
+                searchable = self._resolve_folder(request.folder)
+
             if request.aqs:
-                # A QueryString is sent to EWS as its own FindItem element and cannot
-                # be combined with a Restriction, so no other filter is added here.
                 items = self._search_items(searchable, Q(request.aqs), request)
             else:
-                query = (
-                    Q(subject__icontains=request.query)
-                    | Q(text_body__icontains=request.query)
-                    | Q(author__icontains=request.query)
-                )
-                try:
-                    items = self._search_items(searchable, query, request)
-                except ErrorUnsupportedPathForQuery:
-                    # Exchange 2019 on-prem rejects a substring restriction on
-                    # item:TextBody outright ("The property can not be used with
-                    # this type of restriction"), killing the whole search. Seen
-                    # live; subject and sender still match, so retry without the
-                    # body leg rather than failing the call.
-                    logger.info(
-                        "this server rejects substring matching on the body; "
-                        "searching subject and sender only"
+                filters = self._mail_restrictions(request)
+                if request.query:
+                    subject_or_sender = Q(subject__icontains=request.query) | Q(
+                        author__icontains=request.query
                     )
-                    query = Q(subject__icontains=request.query) | Q(author__icontains=request.query)
-                    items = self._search_items(searchable, query, request)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
-        return [self._to_email_summary(item) for item in items]
+                    try:
+                        items = self._search_items(
+                            searchable,
+                            filters & (subject_or_sender | Q(text_body__icontains=request.query)),
+                            request,
+                        )
+                    except ErrorUnsupportedPathForQuery:
+                        logger.info(
+                            "this server rejects substring matching on the body; "
+                            "searching subject and sender only"
+                        )
+                        items = self._search_items(searchable, filters & subject_or_sender, request)
+                else:
+                    items = self._search_items(searchable, filters, request)
+
+            summaries = []
+            budget = _EMAIL_PREVIEW_BUDGET
+            for item in items:
+                limit = min(budget, request.preview_chars)
+                preview = self._email_body(item, unique=True)[0][:limit] if limit else ""
+                budget -= len(preview)
+                summaries.append(self._to_email_summary(item, preview=preview))
+        return summaries
+
+    def _mail_restrictions(self, request: SearchEmailsRequest) -> Q:
+        filters: dict[str, Any] = {}
+        if request.from_address:
+            filters["author__iexact"] = str(request.from_address)
+        if request.subject:
+            filters["subject__icontains"] = request.subject
+        if request.since:
+            filters["datetime_received__gte"] = datetime.combine(
+                request.since, datetime.min.time(), tzinfo=self.account.default_timezone
+            )
+        if request.before:
+            filters["datetime_received__lt"] = datetime.combine(
+                request.before + timedelta(days=1),
+                datetime.min.time(),
+                tzinfo=self.account.default_timezone,
+            )
+        if request.is_read is not None:
+            filters["is_read"] = request.is_read
+        elif request.unread_only:
+            filters["is_read"] = False
+        if request.category is not None:
+            filters["categories"] = request.category
+        if request.to_name is not None:
+            filters["display_to__icontains"] = request.to_name
+        if request.importance is not None:
+            filters["importance"] = request.importance.capitalize()
+        if request.flag_status is not None and request.flag_status != "none":
+            filters["flag_status"] = _FLAG_STATUS[request.flag_status]
+        if request.has_attachments is not None:
+            filters["has_attachments"] = request.has_attachments
+        if request.recipient_role == "to":
+            filters["to_me"] = True
+        elif request.recipient_role == "cc":
+            filters["cc_me"] = True
+        restriction = Q(**filters)
+        if request.recipient_role == "cc":
+            restriction &= Q(Q(to_me=True), conn_type=Q.NOT)
+        if request.flag_status == "none":
+            restriction &= Q(Q(flag_status__in=[1, 2]), conn_type=Q.NOT)
+        return restriction
 
     def _search_items(
         self, searchable: Folder | FolderCollection, query: Q, request: SearchEmailsRequest
     ) -> list[Any]:
-        qs = (
-            searchable.filter(query)
-            .only(*_summary_fields(request.include_preview))
-            .order_by("-datetime_received")
-        )
-        return list(qs[: request.limit])
+        fields: tuple[str, ...] = _EMAIL_SUMMARY_FIELDS
+        if request.preview_chars:
+            fields += self._email_body_fields(unique=True)
+        qs = searchable.all() if query.is_empty() else searchable.filter(query)
+        qs = qs.only(*fields).order_by("-datetime_received")
+        return list(qs[request.offset : request.offset + request.limit])
 
     def send_email(self, request: SendEmailRequest) -> SendResult:
         # A shared mailbox is addressed as its own delegate Account, so both the
@@ -746,7 +906,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         # sent copy into self.folder, so point it at Sent instead -- otherwise the
         # message is delivered but its copy lands in Drafts.
         message.folder = account.sent
-        try:
+        with self._ews_errors():
             message.send_and_save()
             # send_and_save() doesn't hand back the id of the sent-and-saved copy.
             return SendResult(
@@ -754,11 +914,9 @@ class EmailOperationsMixin(BaseEWSBackend):
                 status="submitted",
                 sent_copy_mailbox=str(request.from_mailbox) if request.from_mailbox else None,
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def reply_email(self, request: ReplyEmailRequest) -> SendResult:
-        try:
+        with self._ews_errors(item_id=request.id):
             if request.mentions:
                 draft = self.create_reply_draft(
                     CreateReplyDraftRequest.model_validate(request.model_dump())
@@ -766,10 +924,9 @@ class EmailOperationsMixin(BaseEWSBackend):
                 return self.send_draft(SendDraftRequest(id=draft.id))
             response = self._reply_response(request)
             return self._send_response_object(response, request.attachments)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def _reply_response(self, request: ReplyEmailRequest) -> Any:
+        # exchangelib only implements create_reply and create_reply_all on Message.
         item = self._fetch_item(request.id, expected_type=Message)
         body = self._outgoing_body(
             request.body, request.body_type, request.mentions, request.include_signature
@@ -787,7 +944,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         return response
 
     def create_reply_draft(self, request: CreateReplyDraftRequest) -> ActionResult:
-        try:
+        with self._ews_errors(item_id=request.id):
             response = self._reply_response(request)
             draft = response.save(self.account.drafts)
             if request.attachments or request.mentions:
@@ -799,20 +956,16 @@ class EmailOperationsMixin(BaseEWSBackend):
                     message.save(update_fields=["x_mentions"])
                 self._attach_files(message, request.attachments)
             return ActionResult(id=draft.id, status="draft")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
-        item = self._fetch_item(request.id, expected_type=Message)
-        try:
+        item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
+        with self._ews_errors(item_id=request.id):
             response = item.create_forward(
                 subject=forward_subject(item.subject),
                 body=self._with_signature(request.comment or "", "text", request.include_signature),
                 to_recipients=[self._mailbox(address) for address in request.to],
             )
             return self._send_response_object(response, request.attachments)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def _send_response_object(self, response: Any, attachments: list[Path]) -> SendResult:
         # create_reply/create_reply_all/create_forward response objects have no attachments
@@ -828,56 +981,14 @@ class EmailOperationsMixin(BaseEWSBackend):
         message.send(copy_to_folder=self.account.sent)
         return SendResult(id=None, status="submitted")
 
-    def move_email(self, request: FolderActionRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
-        destination = self._resolve_folder(request.folder)
-        try:
-            # item.move() returns None and mutates item.id/changekey in place.
-            item.move(to_folder=destination)
-            return ActionResult(id=item.id or request.id, status="moved", new_folder=request.folder)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
-
-    def copy_email(self, request: FolderActionRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
-        destination = self._resolve_folder(request.folder)
-        try:
-            # item.copy() returns an (id, changekey) tuple for the new item, unlike item.move().
-            result = item.copy(to_folder=destination)
-            new_id = result[0] if result else None
-            return ActionResult(
-                id=request.id,
-                status="copied",
-                new_folder=request.folder,
-                new_id=new_id,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
-
-    def delete_email(self, request: DeleteEmailRequest) -> ActionResult:
-        item = self._fetch_item(
-            request.id, expected_type=Message, only_fields=("parent_folder_id",)
-        )
-        try:
-            if request.hard_delete:
-                item.delete()
-            else:
-                item.move_to_trash()
-            return ActionResult(id=request.id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
-
-    def mark_email(self, request: MarkEmailRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
-        updated_fields: list[str] = []
+    def _mark_one(self, item_id: str, request: BulkMarkEmailsRequest) -> None:
+        item = self._fetch_item(item_id, expected_type=_MAIL_ITEM_TYPES)
         save_fields: list[str] = []
         if request.read is not None:
             item.is_read = request.read
-            updated_fields.append("read")
             save_fields.append("is_read")
         if request.importance is not None:
             item.importance = request.importance.capitalize()
-            updated_fields.append("importance")
             save_fields.append("importance")
         flag = request.flag
         if flag is None and (
@@ -888,24 +999,16 @@ class EmailOperationsMixin(BaseEWSBackend):
             flag = "flagged"
         if flag is not None:
             item.flag_status = _FLAG_STATUS[flag]
-            updated_fields.append("flag")
             save_fields.append("flag_status")
         if request.flag_start_date is not None:
             item.flag_start_date = self._to_ews_datetime(request.flag_start_date)
-            updated_fields.append("flag_start_date")
             save_fields.append("flag_start_date")
         if request.flag_due_date is not None:
             item.flag_due_date = self._to_ews_datetime(request.flag_due_date)
-            updated_fields.append("flag_due_date")
             save_fields.append("flag_due_date")
-        if not save_fields:
-            # Nothing to change -- saving anyway would still write every loaded field back.
-            return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        try:
-            item.save(update_fields=save_fields)
-            return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
+        if save_fields:
+            with self._ews_errors(item_id=item_id):
+                item.save(update_fields=save_fields)
 
     def _bulk_result(
         self,
@@ -940,57 +1043,32 @@ class EmailOperationsMixin(BaseEWSBackend):
     def move_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         destination = self._resolve_folder(request.folder)
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_move(ids=ids, to_folder=destination)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results)
 
     def copy_emails(self, request: BulkMoveEmailsRequest) -> BulkResult:
         destination = self._resolve_folder(request.folder)
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_copy(ids=ids, to_folder=destination)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results)
 
     def delete_emails(self, request: BulkDeleteEmailsRequest) -> BulkResult:
         delete_type = HARD_DELETE if request.hard_delete else MOVE_TO_DELETED_ITEMS
         ids = [(item_id, None) for item_id in request.ids]
-        try:
+        with self._ews_errors():
             results = self.account.bulk_delete(ids=ids, delete_type=delete_type)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
         return self._bulk_result(request.ids, results, not_found_is_success=True)
 
     def mark_emails(self, request: BulkMarkEmailsRequest) -> BulkResult:
-        # Not a native EWS batch operation the way move/copy/delete are, so this
-        # loops through mark_email() per id via the shared _bulk() helper.
-        return self._bulk(
-            request.ids,
-            lambda item_id: self.mark_email(
-                MarkEmailRequest(
-                    id=item_id,
-                    read=request.read,
-                    flag=request.flag,
-                    importance=request.importance,
-                    flag_start_date=request.flag_start_date,
-                    flag_due_date=request.flag_due_date,
-                )
-            ),
-        )
+        return self._bulk(request.ids, lambda item_id: self._mark_one(item_id, request))
 
     def categorize_emails(self, request: BulkCategorizeEmailsRequest) -> BulkResult:
-        return self._bulk(
-            request.ids,
-            lambda item_id: self.categorize_email(
-                CategorizeEmailRequest(id=item_id, categories=request.categories, mode=request.mode)
-            ),
-        )
+        return self._bulk(request.ids, lambda item_id: self._categorize_one(item_id, request))
 
-    def categorize_email(self, request: CategorizeEmailRequest) -> ActionResult:
-        item = self._fetch_item(request.id, expected_type=Message)
+    def _categorize_one(self, item_id: str, request: BulkCategorizeEmailsRequest) -> None:
+        item = self._fetch_item(item_id, expected_type=_MAIL_ITEM_TYPES)
         current = list(getattr(item, "categories", None) or [])
         if request.mode == "set":
             updated = _dedupe_categories(request.categories)
@@ -999,22 +1077,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         else:
             removed = {name.strip().casefold() for name in request.categories}
             updated = [name for name in current if name.strip().casefold() not in removed]
-        if updated == current:
-            return ActionResult(
-                id=request.id, status="updated", updated_fields=[], categories=updated
-            )
-        # Exchange clears the property on None; an empty list is not the same thing.
-        item.categories = updated or None
-        try:
-            item.save(update_fields=["categories"])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
-        return ActionResult(
-            id=request.id,
-            status="updated",
-            updated_fields=["categories"],
-            categories=updated,
-        )
+        if updated != current:
+            # Exchange clears the property on None; an empty list is not the same thing.
+            item.categories = updated or None
+            with self._ews_errors(item_id=item_id):
+                item.save(update_fields=["categories"])
 
     #: Outlook's 25 preset category colours, by the index stored in the
     #: CategoryList XML. -1 (or anything unknown) means "no colour".
@@ -1060,7 +1127,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             config = self.account.calendar.get_user_configuration(name="CategoryList")
         except ErrorItemNotFound:
             return None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise self._map_exception(exc) from exc
         xml_data = getattr(config, "xml_data", None)
         if not xml_data:
@@ -1104,10 +1171,8 @@ class EmailOperationsMixin(BaseEWSBackend):
         for name in request.folders:
             folder = self._resolve_folder(name)
             qs = folder.all().only("categories", "datetime_received")
-            try:
+            with self._ews_errors():
                 items = list(qs.order_by("-datetime_received")[: request.limit])
-            except Exception as exc:  # noqa: BLE001
-                raise self._map_exception(exc) from exc
             for item in items:
                 for category in getattr(item, "categories", None) or []:
                     label = category.strip()
@@ -1120,25 +1185,21 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def list_folders(self, request: ListFoldersRequest) -> list[FolderInfo]:
         folder = self._resolve_folder(request.parent)
-        try:
+        with self._ews_errors():
             return (
                 [self._to_folder_info(child, request.depth - 1) for child in folder.children]
                 if request.depth != 0
                 else [self._to_folder_info(folder, 0)]
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def create_folder(self, request: CreateFolderRequest) -> ActionResult:
         parent = self._resolve_folder(request.parent)
         folder = Folder(parent=parent, name=request.name)
-        try:
+        with self._ews_errors():
             folder.save()
             return ActionResult(
                 id=getattr(folder, "id", ""), status="created", path=self._folder_path(folder)
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def _ensure_not_distinguished(self, folder: Folder, *, action: str) -> None:
         # Exchange refuses server-side too (ErrorDeleteDistinguishedFolder), but a
@@ -1155,31 +1216,25 @@ class EmailOperationsMixin(BaseEWSBackend):
         folder = self._resolve_folder(request.folder)
         self._ensure_not_distinguished(folder, action="rename")
         folder.name = request.name
-        try:
+        with self._ews_errors():
             folder.save(update_fields=["name"])
             return ActionResult(
                 id=getattr(folder, "id", ""), status="renamed", path=self._folder_path(folder)
             )
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def delete_folder(self, request: DeleteFolderRequest) -> ActionResult:
         folder = self._resolve_folder(request.folder)
         self._ensure_not_distinguished(folder, action="delete")
         folder_id = getattr(folder, "id", "")
-        try:
+        with self._ews_errors():
             folder.delete(delete_type=HARD_DELETE if request.hard_delete else MOVE_TO_DELETED_ITEMS)
             return ActionResult(id=folder_id, status="deleted")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def create_draft(self, request: DraftEmailRequest) -> ActionResult:
         message = self._make_message(request)
-        try:
+        with self._ews_errors():
             message.save()
             return ActionResult(id=message.id or "", status="draft")
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc) from exc
 
     def update_draft(self, request: UpdateDraftRequest) -> ActionResult:
         item = self._fetch_item(request.id, folder=self.account.drafts, expected_type=Message)
@@ -1207,7 +1262,7 @@ class EmailOperationsMixin(BaseEWSBackend):
             setattr(item, item_field, value)
             updated_fields.append(request_field)
             save_fields.append(item_field)
-        try:
+        with self._ews_errors(item_id=request.id):
             if "body" in fields_set and (request.mentions or getattr(item, "x_mentions", None)):
                 # A replacement body must not leave a stale notification header.
                 item.x_mentions = self._mention_header(request.mentions)
@@ -1223,8 +1278,6 @@ class EmailOperationsMixin(BaseEWSBackend):
             if save_fields:
                 item.save(update_fields=save_fields)
             return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
 
     def send_draft(self, request: SendDraftRequest) -> SendResult:
         item = self._fetch_item(
@@ -1238,13 +1291,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         submission_id = str(uuid4())
         item.mcp_submission_id = submission_id
         # Save before SendItem. If this fails, no send was attempted.
-        try:
+        with self._ews_errors(item_id=request.id):
             item.save(update_fields=["mcp_submission_id"])
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
         try:
             item.send(copy_to_folder=self.account.sent)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Never invite a blind retry after a potentially successful SendItem.
             raise APIError(
                 "send_outcome_unknown",
@@ -1276,7 +1327,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     result.datetime_sent = copies[0].datetime_sent
                     result.status = "sent_confirmed"
                     return result
-            except Exception:  # noqa: BLE001
+            except Exception:
                 # The send already succeeded; a failed read must not look like a
                 # failed send (which encourages a duplicate).
                 result.warning = "Exchange accepted SendItem, but Sent Items verification failed."
@@ -1314,26 +1365,20 @@ class EmailOperationsMixin(BaseEWSBackend):
                 "attachment file does not exist",
                 details=[{"field": "path", "reason": f"no such file: {path}"}],
             )
-        item = self._fetch_item(request.email_id, expected_type=Message)
-        try:
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
+        with self._ews_errors(item_id=request.email_id):
             # Same fd-validated read path as outgoing mail, so a FIFO or a file
             # swapped after the stat gets rejected here too.
             self._attach_files(item, [path])
-        except APIError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.email_id) from exc
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])
 
     def delete_attachment(self, request: DeleteAttachmentRequest) -> ActionResult:
-        item = self._fetch_item(request.email_id, expected_type=Message)
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         for attachment in getattr(item, "attachments", None) or []:
             attachment_id = getattr(getattr(attachment, "attachment_id", None), "id", None)
             if attachment_id == request.attachment_id:
-                try:
+                with self._ews_errors(item_id=request.email_id):
                     item.detach(attachment)
-                except Exception as exc:  # noqa: BLE001
-                    raise self._map_exception(exc, item_id=request.email_id) from exc
                 return ActionResult(
                     id=request.email_id, status="updated", updated_fields=["attachments"]
                 )
@@ -1343,7 +1388,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         max_size = self.settings.email_mime_max_size_mb * 1024 * 1024
         metadata = self._fetch_item(
             request.id,
-            expected_type=Message,
+            expected_type=_MAIL_ITEM_TYPES,
             only_fields=("subject", "size"),
         )
         declared_size = getattr(metadata, "size", None)
@@ -1358,13 +1403,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         # not guaranteed to equal the RFC 822 representation byte-for-byte.
         item = self._fetch_item(
             request.id,
-            expected_type=Message,
+            expected_type=_MAIL_ITEM_TYPES,
             only_fields=("subject", "mime_content"),
         )
-        try:
+        with self._ews_errors(item_id=request.id):
             raw = item.mime_content
-        except Exception as exc:  # noqa: BLE001
-            raise self._map_exception(exc, item_id=request.id) from exc
         if raw is None:
             raise APIError(
                 "exchange_error", "exchange did not return MIME content for this message"
@@ -1386,7 +1429,7 @@ class EmailOperationsMixin(BaseEWSBackend):
         )
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
-        item = self._fetch_item(request.email_id, expected_type=Message)
+        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         target_dir = Path(request.save_path) if request.save_path else Path(tempfile.gettempdir())
         directory_fd, target_dir = self._open_download_directory(
             target_dir, confined=request.save_path is not None
@@ -1412,7 +1455,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                     except APIError:
                         os.unlink(path.name, dir_fd=directory_fd)
                         raise
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         os.unlink(path.name, dir_fd=directory_fd)
                         raise self._map_exception(exc, item_id=request.email_id) from exc
                     return AttachmentResult(

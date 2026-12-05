@@ -5,13 +5,14 @@ import secrets
 import sys
 import time
 import traceback
+from logging.handlers import RotatingFileHandler
 from typing import Any
 
 import uvicorn
 from pydantic import TypeAdapter
 from starlette.responses import PlainTextResponse
 
-from . import telemetry
+from . import __version__, telemetry
 from .config import Settings, get_settings
 from .errors import APIError, normalize_exception
 from .exchange_client import ExchangeClient, build_default_backend
@@ -24,8 +25,10 @@ logger = logging.getLogger(__name__)
 
 def configure_logging(settings: Settings) -> None:
     handlers: list[logging.Handler]
-    if settings.log_file is not None and not settings.log_file.is_dir():
-        handlers = [logging.FileHandler(settings.log_file)]
+    if settings.log_file is not None:
+        handlers = [
+            RotatingFileHandler(settings.log_file, maxBytes=10 * 1024 * 1024, backupCount=3)
+        ]
     else:
         handlers = [logging.StreamHandler(sys.stderr)]
     # LOG_LEVEL only applies to our own loggers. The root level stays at the
@@ -108,13 +111,15 @@ class ToolRegistry:
                 round(ews.total_ms),
             )
             return result, False
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             api_error = normalize_exception(exc)
             # The backend wraps unexpected exceptions in InternalError; the
             # innermost cause is the one whose type and frames point at the bug.
             root = exc
-            while root.__cause__ is not None:
+            seen = {id(root)}
+            while root.__cause__ is not None and id(root.__cause__) not in seen:
                 root = root.__cause__  # type: ignore[assignment]
+                seen.add(id(root))
             duration_ms = round((time.perf_counter() - started) * 1000)
             logger.warning(
                 "tool=%s status=error duration_ms=%s ews_requests=%s ews_ms=%s error=%s "
@@ -166,6 +171,7 @@ def main() -> None:
     settings = get_settings()
     server = build_mcp_server(settings=settings)
     transport = settings.mcp_transport
+    logger.info("outlook-ews-mcp %s starting (transport=%s)", __version__, transport)
 
     if transport == "stdio":
         server.run()

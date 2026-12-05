@@ -9,7 +9,6 @@ from outlook_mcp.errors import APIError, NotFoundError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.exchange_client.base import BaseEWSBackend
 from outlook_mcp.models import (
-    ActionResult,
     BulkCategorizeEmailsRequest,
     BulkDeleteEventsRequest,
     BulkItemFailure,
@@ -53,13 +52,12 @@ def test_mark_emails_delegates_to_mark_email_per_id(monkeypatch) -> None:
     backend = EWSExchangeBackend.__new__(EWSExchangeBackend)
     calls: list[tuple[str, bool | None]] = []
 
-    def fake_mark_email(request):
-        calls.append((request.id, request.read))
-        if request.id == "email-2":
+    def fake_mark_email(item_id, request):
+        calls.append((item_id, request.read))
+        if item_id == "email-2":
             raise APIError("permission_denied", "no access")
-        return ActionResult(id=request.id, status="updated")
 
-    monkeypatch.setattr(backend, "mark_email", fake_mark_email)
+    monkeypatch.setattr(backend, "_mark_one", fake_mark_email)
 
     result = backend.mark_emails(BulkMarkEmailsRequest(ids=["email-1", "email-2"], read=True))
 
@@ -74,11 +72,10 @@ def test_categorize_emails_delegates_to_categorize_email_per_id(monkeypatch) -> 
     backend = EWSExchangeBackend.__new__(EWSExchangeBackend)
     calls: list[tuple[str, list[str], str]] = []
 
-    def fake_categorize_email(request):
-        calls.append((request.id, request.categories, request.mode))
-        return ActionResult(id=request.id, status="updated", categories=request.categories)
+    def fake_categorize_email(item_id, request):
+        calls.append((item_id, request.categories, request.mode))
 
-    monkeypatch.setattr(backend, "categorize_email", fake_categorize_email)
+    monkeypatch.setattr(backend, "_categorize_one", fake_categorize_email)
 
     result = backend.categorize_emails(
         BulkCategorizeEmailsRequest(ids=["a", "b"], categories=["Important"], mode="add")
@@ -92,13 +89,12 @@ def test_delete_events_delegates_to_delete_event_per_id(monkeypatch) -> None:
     backend = EWSExchangeBackend.__new__(EWSExchangeBackend)
     calls: list[tuple[str, bool]] = []
 
-    def fake_delete_event(request):
-        calls.append((request.id, request.notify_attendees))
-        if request.id == "event-2":
-            raise NotFoundError(request.id)
-        return ActionResult(id=request.id, status="deleted")
+    def fake_delete_event(item_id, request):
+        calls.append((item_id, request.notify_attendees))
+        if item_id == "event-2":
+            raise NotFoundError(item_id)
 
-    monkeypatch.setattr(backend, "delete_event", fake_delete_event)
+    monkeypatch.setattr(backend, "_delete_event", fake_delete_event)
 
     result = backend.delete_events(
         BulkDeleteEventsRequest(ids=["event-1", "event-2"], notify_attendees=False)
@@ -115,11 +111,10 @@ def test_respond_to_invites_delegates_to_respond_to_invite_per_id(monkeypatch) -
     backend = EWSExchangeBackend.__new__(EWSExchangeBackend)
     calls: list[tuple[str, str]] = []
 
-    def fake_respond_to_invite(request):
-        calls.append((request.id, request.response))
-        return ActionResult(id=request.id, status=request.response)
+    def fake_respond_to_invite(item_id, request):
+        calls.append((item_id, request.response))
 
-    monkeypatch.setattr(backend, "respond_to_invite", fake_respond_to_invite)
+    monkeypatch.setattr(backend, "_respond_to_invite", fake_respond_to_invite)
 
     result = backend.respond_to_invites(
         BulkRespondToInvitesRequest(ids=["event-1", "event-2"], response="accept")

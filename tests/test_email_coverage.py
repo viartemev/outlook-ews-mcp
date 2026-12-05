@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from exchangelib import HTMLBody, Message, Q
 from exchangelib.errors import ErrorAccessDenied, ErrorItemNotFound, UnauthorizedError
 
 from outlook_mcp.errors import APIError, NotFoundError
@@ -11,17 +12,14 @@ from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
     AddAttachmentRequest,
     BulkDeleteEmailsRequest,
+    BulkMarkEmailsRequest,
     BulkMoveEmailsRequest,
     CreateFolderRequest,
     DeleteAttachmentRequest,
-    DeleteEmailRequest,
     DraftEmailRequest,
-    FolderActionRequest,
-    GetEmailRequest,
+    GetEmailsRequest,
     ListCategoriesRequest,
-    ListEmailsRequest,
     ListFoldersRequest,
-    MarkEmailRequest,
     SearchEmailsRequest,
     SendDraftRequest,
     SendEmailRequest,
@@ -53,7 +51,7 @@ class FakeQuerySet:
     def __getitem__(self, item):
         if self.explode is not None:
             raise self.explode
-        return self.items
+        return self.items[item]
 
 
 class FakeFolder(FakeQuerySet):
@@ -117,12 +115,12 @@ def _backend(settings, *, folder=None, item=None, **account_extra) -> EWSExchang
     return backend
 
 
-def test_list_emails_maps_every_filter(settings) -> None:
+def test_search_emails_maps_every_filter(settings) -> None:
     folder = FakeFolder([FakeItem()])
     backend = _backend(settings, folder=folder)
 
-    backend.list_emails(
-        ListEmailsRequest(
+    backend.search_emails(
+        SearchEmailsRequest(
             from_address="a@example.com",
             subject="report",
             since="2026-04-01",
@@ -132,62 +130,191 @@ def test_list_emails_maps_every_filter(settings) -> None:
         )
     )
 
-    merged: dict = {}
-    for f in folder.filters:
-        if isinstance(f, dict):
-            merged.update(f)
-    assert merged["author__iexact"] == "a@example.com"
-    assert merged["subject__icontains"] == "report"
-    assert merged["is_read"] is False
-    assert merged["has_attachments"] is True
-    assert merged["datetime_received__gte"].date().isoformat() == "2026-04-01"
-    # "before" is inclusive: the cutoff is the start of the next day.
-    assert merged["datetime_received__lt"].date().isoformat() == "2026-05-01"
+    from exchangelib.ewsdatetime import EWSTimeZone
+
+    utc = EWSTimeZone("UTC")
+    assert folder.filters == [
+        (
+            Q(
+                author__iexact="a@example.com",
+                subject__icontains="report",
+                is_read=False,
+                has_attachments=True,
+                datetime_received__gte=datetime(2026, 4, 1, tzinfo=utc),
+                datetime_received__lt=datetime(2026, 5, 1, tzinfo=utc),
+            ),
+        ),
+    ]
 
 
-@pytest.mark.parametrize("include_preview", [False, True])
-def test_list_emails_downloads_bodies_only_for_a_requested_preview(
-    settings, include_preview
-) -> None:
-    # text_body is the whole body: fetching it for every row of a listing just to
-    # cut a 200-char preview made listings of long mail cost megabytes.
-    folder = FakeFolder([FakeItem(text_body="Body of the message")])
+def test_search_emails_filters_direct_mail_on_the_to_me_flag(settings) -> None:
+    folder = FakeFolder([FakeItem(to_me=True)])
     backend = _backend(settings, folder=folder)
 
-    backend.list_emails(ListEmailsRequest(include_preview=include_preview))
+    result = backend.search_emails(SearchEmailsRequest(recipient_role="to"))
 
-    assert ("text_body" in folder.projected) is include_preview
+    assert folder.filters == [(Q(to_me=True),)]
+    assert result[0].recipient_role == "to"
 
 
-@pytest.mark.parametrize("include_preview", [False, True])
-def test_search_emails_downloads_bodies_only_for_a_requested_preview(
-    settings, include_preview
+def test_search_emails_cc_filter_excludes_mail_that_is_also_to_me(settings) -> None:
+    folder = FakeFolder([FakeItem(cc_me=True)])
+    backend = _backend(settings, folder=folder)
+
+    result = backend.search_emails(SearchEmailsRequest(recipient_role="cc"))
+
+    [(restriction,)] = folder.filters
+    assert restriction.conn_type == Q.AND
+    assert Q(cc_me=True) in restriction.children
+    [negated] = [child for child in restriction.children if child.conn_type == Q.NOT]
+    assert negated.children == [Q(to_me=True)]
+    assert result[0].recipient_role == "cc"
+
+
+@pytest.mark.parametrize(
+    ("flags", "role"),
+    [
+        ({"to_me": True, "cc_me": True}, "to"),
+        ({"to_me": False, "cc_me": True}, "cc"),
+        ({"to_me": None, "cc_me": None}, None),
+        ({}, None),
+    ],
+)
+def test_summary_recipient_role_comes_from_delivery_flags(settings, flags, role) -> None:
+    backend = _backend(settings, folder=FakeFolder([FakeItem(**flags)]))
+
+    [summary] = backend.search_emails(SearchEmailsRequest())
+
+    assert summary.recipient_role == role
+
+
+@pytest.mark.parametrize("preview_chars", [0, 500])
+def test_search_emails_projects_bodies_only_for_a_requested_preview(
+    settings, preview_chars
 ) -> None:
-    folder = FakeFolder([FakeItem(text_body="Body of the message")])
+    folder = FakeFolder([FakeItem(text_body="fallback", unique_body="new text")])
+    backend = _backend(settings, folder=folder)
+
+    [email] = backend.search_emails(
+        SearchEmailsRequest(query="report", preview_chars=preview_chars)
+    )
+
+    assert ("text_body" in folder.projected) is bool(preview_chars)
+    assert ("unique_body" in folder.projected) is bool(preview_chars)
+    assert email.preview == ("new text" if preview_chars else "")
+
+
+def test_search_emails_lists_inbox_with_offset_and_limit(settings) -> None:
+    folder = FakeFolder([FakeItem(id=f"email-{i}") for i in range(5)])
+    backend = _backend(settings, folder=folder)
+
+    result = backend.search_emails(SearchEmailsRequest(offset=1, limit=2))
+
+    assert [email.id for email in result] == ["email-1", "email-2"]
+    assert folder.filters == []
+
+
+def test_search_emails_caps_total_preview_size(settings) -> None:
+    items = [
+        FakeItem(unique_body=HTMLBody("<div>A &amp; B</div><p>New text</p>"), text_body="quoted"),
+        FakeItem(unique_body=HTMLBody("<div></div>"), text_body="fallback"),
+        *[FakeItem(unique_body="я" * 600) for _ in range(26)],
+    ]
+    backend = _backend(settings, folder=FakeFolder(items))
+
+    result = backend.search_emails(SearchEmailsRequest(preview_chars=500, limit=30))
+
+    assert result[0].preview == "A & B\nNew text"
+    assert result[1].preview == "fallback"
+    assert len(result[2].preview) == 500
+    assert sum(len(email.preview) for email in result) == 12_000
+    assert len(result) == len(items)
+    assert result[-1].preview == ""
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("query", "hello"),
+        ("from_address", "a@example.com"),
+        ("subject", "report"),
+        ("since", "2026-04-01"),
+        ("before", "2026-04-30"),
+        ("unread_only", True),
+        ("is_read", False),
+        ("flag_status", "none"),
+        ("category", "Review"),
+        ("to_name", "Smith"),
+        ("importance", "high"),
+        ("has_attachments", False),
+        ("recipient_role", "to"),
+    ],
+)
+def test_search_emails_rejects_aqs_combined_with_restrictions(field, value) -> None:
+    with pytest.raises(ValueError, match="aqs cannot be combined"):
+        SearchEmailsRequest.model_validate({"aqs": "from:ivan", field: value})
+
+
+@pytest.mark.parametrize("is_read", [True, False])
+def test_search_emails_combines_explicit_filters(settings, is_read) -> None:
+    folder = FakeFolder()
     backend = _backend(settings, folder=folder)
 
     backend.search_emails(
-        SearchEmailsRequest(query="report", folder="inbox", include_preview=include_preview)
+        SearchEmailsRequest(
+            is_read=is_read,
+            flag_status="flagged",
+            category="Review",
+            to_name="Smith",
+            importance="high",
+        )
     )
 
-    assert ("text_body" in folder.projected) is include_preview
+    assert folder.filters == [
+        (
+            Q(
+                is_read=is_read,
+                flag_status=2,
+                categories="Review",
+                display_to__icontains="Smith",
+                importance="High",
+            ),
+        )
+    ]
 
 
-def test_list_emails_maps_a_server_failure(settings) -> None:
+def test_search_emails_negates_both_active_flag_states(settings) -> None:
+    folder = FakeFolder()
+    backend = _backend(settings, folder=folder)
+
+    backend.search_emails(SearchEmailsRequest(flag_status="none"))
+
+    [(restriction,)] = folder.filters
+    assert restriction.conn_type == Q.NOT
+    assert restriction.children == [Q(flag_status__in=[1, 2])]
+
+
+def test_search_emails_rejects_conflicting_read_filters() -> None:
+    with pytest.raises(ValueError, match="unread_only=true cannot be combined with is_read=true"):
+        SearchEmailsRequest(unread_only=True, is_read=True)
+
+
+def test_search_emails_maps_a_server_failure(settings) -> None:
     backend = _backend(settings, folder=FakeFolder(explode=UnauthorizedError("bad creds")))
 
     with pytest.raises(APIError) as excinfo:
-        backend.list_emails(ListEmailsRequest())
+        backend.search_emails(SearchEmailsRequest())
 
     assert excinfo.value.code == "auth_failed"
 
 
-def test_get_email_truncates_an_oversized_body(settings) -> None:
+def test_get_emails_truncates_an_oversized_body(settings) -> None:
+    settings.email_body_max_chars = 30_000
     big = "x" * (settings.email_body_max_chars + 100)
-    item = FakeItem(text_body=big, body=f"<html>{big}</html>")
+    item = Message(id="email-1", text_body=big)
     backend = _backend(settings, item=item)
 
-    result = backend.get_email(GetEmailRequest(id="email-1"))
+    [result] = backend.get_emails(GetEmailsRequest(ids=["email-1"])).emails
 
     assert result.truncated is True
     assert len(result.body_text) == settings.email_body_max_chars
@@ -214,50 +341,11 @@ def test_send_email_maps_a_send_failure(settings, monkeypatch) -> None:
     assert excinfo.value.code == "permission_denied"
 
 
-def test_copy_email_returns_both_ids(settings) -> None:
-    item = FakeItem()
-    item.copy = lambda to_folder: ("copy-1", "ck")
-    backend = _backend(settings, folder=FakeFolder(), item=item)
-
-    result = backend.copy_email(FolderActionRequest(id="email-1", folder="inbox"))
-
-    assert result.new_id == "copy-1"
-    assert result.status == "copied"
-
-
-def test_copy_email_tolerates_a_missing_new_id(settings) -> None:
-    item = FakeItem()
-    item.copy = lambda to_folder: None
-    backend = _backend(settings, folder=FakeFolder(), item=item)
-
-    assert backend.copy_email(FolderActionRequest(id="email-1", folder="inbox")).new_id is None
-
-
-def test_delete_email_soft_uses_the_trash(settings) -> None:
-    item = FakeItem()
-    backend = _backend(settings, item=item)
-
-    backend.delete_email(DeleteEmailRequest(id="email-1"))
-
-    assert item.trashed is True
-    assert item.deleted == []
-
-
-def test_delete_email_hard_bypasses_the_trash(settings) -> None:
-    item = FakeItem()
-    backend = _backend(settings, item=item)
-
-    backend.delete_email(DeleteEmailRequest(id="email-1", hard_delete=True))
-
-    assert item.trashed is False
-    assert item.deleted == [{}]
-
-
 def test_mark_email_sets_importance(settings) -> None:
     item = FakeItem(importance="Normal")
     backend = _backend(settings, item=item)
 
-    backend.mark_email(MarkEmailRequest(id="email-1", importance="high"))
+    backend.mark_emails(BulkMarkEmailsRequest(ids=["email-1"], importance="high"))
 
     assert item.importance == "High"
     assert item.saved[-1]["update_fields"] == ["importance"]
@@ -268,10 +356,9 @@ def test_mark_email_maps_a_save_failure(settings) -> None:
     item.save = lambda **kwargs: (_ for _ in ()).throw(ErrorAccessDenied("locked"))
     backend = _backend(settings, item=item)
 
-    with pytest.raises(APIError) as excinfo:
-        backend.mark_email(MarkEmailRequest(id="email-1", read=True))
+    result = backend.mark_emails(BulkMarkEmailsRequest(ids=["email-1"], read=True))
 
-    assert excinfo.value.code == "permission_denied"
+    assert result.failed[0].error == "permission_denied"
 
 
 def _bulk_account(results):

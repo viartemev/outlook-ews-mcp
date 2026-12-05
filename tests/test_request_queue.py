@@ -6,7 +6,7 @@ import anyio
 
 from outlook_mcp.config import Settings
 from outlook_mcp.mcp_tools import ToolGateway, ToolSpec, bind_mcp_tool
-from outlook_mcp.models import GetEmailRequest
+from outlook_mcp.models import GetEmailMimeRequest
 
 
 def _settings(**overrides) -> Settings:
@@ -41,10 +41,10 @@ class SlowRegistry:
 
 def _tool(registry: SlowRegistry, gateway: ToolGateway, *, read_only: bool = False):
     spec = ToolSpec(
-        "get_email",
+        "get_email_mime",
         "Get an email",
         lambda c, a: None,
-        request_model=GetEmailRequest,
+        request_model=GetEmailMimeRequest,
         read_only=read_only,
     )
     return bind_mcp_tool(registry.call, spec, gateway)
@@ -142,7 +142,7 @@ def test_a_tool_that_only_writes_locally_still_runs_alongside_reads() -> None:
         "get_attachment",
         "Save an attachment",
         lambda c, a: None,
-        request_model=GetEmailRequest,
+        request_model=GetEmailMimeRequest,
         mailbox_read_only=True,
     )
     tool_fn = bind_mcp_tool(registry.call, spec, ToolGateway(_settings(MCP_MAX_CONCURRENCY=3)))
@@ -164,7 +164,7 @@ def test_every_tool_shares_one_queue() -> None:
     first = _tool(registry, gateway)
     second = bind_mcp_tool(
         registry.call,
-        ToolSpec("get_thread", "Thread", lambda c, a: None, request_model=GetEmailRequest),
+        ToolSpec("get_thread", "Thread", lambda c, a: None, request_model=GetEmailMimeRequest),
         gateway,
     )
 
@@ -290,9 +290,11 @@ class KindedRegistry(SlowRegistry):
 
 def _kinded_tools(registry: KindedRegistry, gateway: ToolGateway):
     read_spec = ToolSpec(
-        "read_tool", "Read", lambda c, a: None, request_model=GetEmailRequest, read_only=True
+        "read_tool", "Read", lambda c, a: None, request_model=GetEmailMimeRequest, read_only=True
     )
-    write_spec = ToolSpec("write_tool", "Write", lambda c, a: None, request_model=GetEmailRequest)
+    write_spec = ToolSpec(
+        "write_tool", "Write", lambda c, a: None, request_model=GetEmailMimeRequest
+    )
     return (
         bind_mcp_tool(registry.call, read_spec, gateway),
         bind_mcp_tool(registry.call, write_spec, gateway),

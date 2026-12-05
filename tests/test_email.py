@@ -8,22 +8,24 @@ from outlook_mcp.errors import APIError
 from outlook_mcp.tools.email import (
     add_attachment,
     get_attachment,
-    get_email,
-    list_emails,
+    get_emails,
+    search_emails,
     send_email,
 )
 
 
-def test_list_emails(client) -> None:
-    result = list_emails(client, {"folder": "inbox", "limit": 5, "unread_only": True})
+def test_search_emails(client) -> None:
+    result = search_emails(client, {"folder": "inbox", "limit": 5, "unread_only": True})
     assert result[0]["id"] == "email-1"
     assert result[0]["is_read"] is False
 
 
-def test_get_email(client) -> None:
-    result = get_email(client, {"id": "email-1"})
-    assert result["id"] == "email-1"
-    assert result["body_text"] == "Body"
+def test_get_emails(client) -> None:
+    result = get_emails(client, {"ids": ["email-1"]})
+    assert result["failed"] == []
+    [email] = result["emails"]
+    assert email["id"] == "email-1"
+    assert email["body_text"] == "Body"
 
 
 def test_send_email_checks_attachment_exists(client, tmp_path: Path) -> None:
@@ -226,6 +228,43 @@ def test_send_email_allows_attachment_inside_root(client, tmp_path: Path) -> Non
         },
     )
     assert result["status"] == "submitted"
+
+
+def test_send_email_resolves_relative_attachment_against_root(client, tmp_path: Path) -> None:
+    root = tmp_path / "allowed"
+    root.mkdir()
+    client.settings.attachment_root = root
+    (root / "ok.txt").write_text("hello", encoding="utf-8")
+
+    result = send_email(
+        client,
+        {
+            "to": ["user@example.com"],
+            "subject": "Test",
+            "body": "Hello",
+            "attachments": ["ok.txt"],
+        },
+    )
+    assert result["status"] == "submitted"
+
+
+def test_send_email_rejects_relative_attachment_escaping_root(client, tmp_path: Path) -> None:
+    root = tmp_path / "allowed"
+    root.mkdir()
+    client.settings.attachment_root = root
+    (tmp_path / "secret.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(APIError) as excinfo:
+        send_email(
+            client,
+            {
+                "to": ["user@example.com"],
+                "subject": "Test",
+                "body": "Hello",
+                "attachments": ["../secret.txt"],
+            },
+        )
+    assert excinfo.value.code == "validation_error"
 
 
 def test_get_attachment_rejects_save_path_outside_root(client, tmp_path: Path) -> None:
