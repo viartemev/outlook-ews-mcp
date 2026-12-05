@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import logging
 import os
@@ -187,6 +188,37 @@ _EMAIL_SUMMARY_FIELDS = (
 
 _EMAIL_PREVIEW_BUDGET = 12_000
 _EMAIL_BATCH_BODY_BUDGET = 100_000
+
+_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+#: O_NONBLOCK keeps open() from hanging forever on a FIFO with no writer connected;
+#: POSIX applies it only to FIFOs/devices/sockets, never to the plain files that pass.
+_SOURCE_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _invalid_paths(field: str, message: str, reasons: list[str]) -> APIError:
+    return APIError(
+        "validation_error",
+        message,
+        details=[{"field": field, "reason": reason} for reason in reasons],
+    )
+
+
+def _open_beneath(root: Path, relative: Path, flags: int) -> int:
+    """Open root/relative without following a symlink at any path component.
+
+    A path check alone cannot stop a local process from swapping a component for a
+    symlink between the check and open(); walking from an opened root directory with
+    O_NOFOLLOW at every step can.
+    """
+    current = os.open(root, _DIRECTORY_FLAGS)
+    try:
+        for part in relative.parts[:-1]:
+            next_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=current)
+            os.close(current)
+            current = next_fd
+        return os.open(relative.parts[-1] if relative.parts else ".", flags, dir_fd=current)
+    finally:
+        os.close(current)
 
 
 class _BodyText(HTMLParser):
@@ -418,6 +450,7 @@ class EmailOperationsMixin(BaseEWSBackend):
     def _make_message(
         self, request: SendEmailRequest | DraftEmailRequest, account: Account | None = None
     ) -> Message:
+        attachments = self._read_attachments(request.attachments)
         account = account or self.account
         body = self._outgoing_body(
             request.body, request.body_type, request.mentions, request.include_signature
@@ -438,7 +471,8 @@ class EmailOperationsMixin(BaseEWSBackend):
         self._add_recipients(message, [str(m.email) for m in request.mentions], [])
         if request.mentions:
             message.x_mentions = self._mention_header(request.mentions)
-        self._attach_files(message, request.attachments)
+        for attachment in attachments:
+            message.attach(attachment)
         return message
 
     @staticmethod
@@ -474,105 +508,147 @@ class EmailOperationsMixin(BaseEWSBackend):
                 setattr(item, field, recipients)
         return changed
 
-    def _attach_files(self, message: Message, attachments: list[Path]) -> None:
-        max_size_bytes = self.settings.attachment_max_size_mb * 1024 * 1024
-        max_total_size_bytes = self.settings.attachment_max_total_size_mb * 1024 * 1024
-        total_size = 0
-        # O_NONBLOCK keeps open() from hanging forever on a FIFO with no writer connected;
-        # it's a no-op for the regular files this loop actually accepts (POSIX only applies
-        # nonblocking semantics to FIFOs/devices/sockets, never to plain files).
-        nonblock_flag = getattr(os, "O_NONBLOCK", 0)
-        for path in attachments:
-            fd, opened_path = self._open_attachment_source(path, nonblock_flag)
-            fd_owned = False
-            try:
-                # Re-validate against the opened fd, not the earlier path-based stat: the
-                # file on disk could have been swapped since that check, and a path check
-                # alone can't tell a FIFO or /dev/zero from a plain file.
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise APIError(
-                        "validation_error",
-                        "one or more attachments are not regular files",
-                        details=[{"field": "attachments", "reason": f"not a regular file: {path}"}],
-                    )
-                with os.fdopen(fd, "rb") as handle:
-                    fd_owned = True
-                    # Bounded to max_size_bytes + 1 so a file that lies about its size
-                    # (grown after the earlier stat) can't be read unboundedly into memory.
-                    content = handle.read(max_size_bytes + 1)
-            finally:
-                if not fd_owned:
-                    os.close(fd)
-            if len(content) > max_size_bytes:
-                raise APIError(
-                    "validation_error",
-                    "one or more attachments exceed the configured size limit",
-                    details=[
-                        {
-                            "field": "attachments",
-                            "reason": f"file exceeds EXCHANGE_ATTACHMENT_MAX_SIZE_MB="
-                            f"{self.settings.attachment_max_size_mb}: {opened_path}",
-                        }
-                    ],
-                )
-            total_size += len(content)
-            if total_size > max_total_size_bytes:
-                raise APIError(
-                    "validation_error",
-                    "total attachment size exceeds the configured limit",
-                    details=[
-                        {
-                            "field": "attachments",
-                            "reason": "combined size exceeds "
-                            "EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB="
-                            f"{self.settings.attachment_max_total_size_mb}",
-                        }
-                    ],
-                )
-            message.attach(FileAttachment(name=opened_path.name, content=content))
+    def _confine(self, paths: list[Path], field: str) -> tuple[Path, list[tuple[Path, Path]]]:
+        """Place paths under EXCHANGE_ATTACHMENT_ROOT: (resolved root, [(as named, relative)]).
 
-    def _open_attachment_source(self, path: Path, nonblock_flag: int) -> tuple[int, Path]:
-        """Open a source beneath the configured root without following symlinks.
-
-        The tool-layer resolve check gives friendly validation errors, but cannot
-        prevent a local process from swapping a path component before open(). Walk
-        from an already-open root directory and reject symlinks at every component.
+        Every local file access is refused without a root. A relative path means
+        relative to the root -- never to the server's working directory. Symlinks are
+        resolved here only to judge confinement: the opens that follow walk the
+        resolved path and refuse symlinks outright (see _open_beneath).
         """
         root = self.settings.attachment_root
         if root is None:
-            raise APIError("validation_error", "EXCHANGE_ATTACHMENT_ROOT is not configured")
-        try:
-            resolved_root = root.resolve(strict=True)
-            candidate = path if path.is_absolute() else resolved_root / path
-            resolved_path = candidate.resolve(strict=True)
-            relative = resolved_path.relative_to(resolved_root)
-        except (FileNotFoundError, ValueError) as exc:
-            raise APIError(
-                "validation_error",
-                "attachment path is missing or outside EXCHANGE_ATTACHMENT_ROOT",
-            ) from exc
-        if not relative.parts:
-            raise APIError("validation_error", "attachment path must reference a file")
-
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        current_fd = os.open(resolved_root, directory_flags)
-        try:
-            for part in relative.parts[:-1]:
-                next_fd = os.open(part, directory_flags, dir_fd=current_fd)
-                os.close(current_fd)
-                current_fd = next_fd
-            fd = os.open(
-                relative.parts[-1],
-                os.O_RDONLY | nonblock_flag | getattr(os, "O_NOFOLLOW", 0),
-                dir_fd=current_fd,
+            raise _invalid_paths(
+                field,
+                f"{field} requires EXCHANGE_ATTACHMENT_ROOT to be configured",
+                [
+                    "EXCHANGE_ATTACHMENT_ROOT is not set: local file access is refused "
+                    f"by default: {path}"
+                    for path in paths
+                ],
             )
-        except OSError as exc:
-            raise APIError(
-                "validation_error", "attachment path changed while being opened"
-            ) from exc
+        resolved_root = root.resolve()
+        confined: list[tuple[Path, Path]] = []
+        outside: list[Path] = []
+        for path in paths:
+            named = root / path  # an absolute path stays as it is
+            resolved = named.resolve()
+            if resolved.is_relative_to(resolved_root):
+                confined.append((named, resolved.relative_to(resolved_root)))
+            else:
+                outside.append(named)
+        if outside:
+            raise _invalid_paths(
+                field,
+                f"one or more {field} paths are outside the configured EXCHANGE_ATTACHMENT_ROOT",
+                [f"path outside EXCHANGE_ATTACHMENT_ROOT: {path}" for path in outside],
+            )
+        return resolved_root, confined
+
+    def _read_attachments(
+        self, paths: list[Path], field: str = "attachments"
+    ) -> list[FileAttachment]:
+        """Validate local files and read them into attachments, before any is attached.
+
+        The single gate for every local file a message picks up. Nothing gets attached
+        until every file has passed, so a rejected set never leaves a half-attached
+        item behind. Count and confinement are judged on paths, before any file is
+        opened; the rest is judged on the opened descriptors, so a file swapped for a
+        FIFO, a device or a symlink, or grown after the path checks, is still caught.
+        """
+        if not paths:
+            return []
+        settings = self.settings
+        if len(paths) > settings.attachment_max_count:
+            raise _invalid_paths(
+                field,
+                "too many attachments",
+                [
+                    f"{len(paths)} attachments exceed "
+                    f"EXCHANGE_ATTACHMENT_MAX_COUNT={settings.attachment_max_count}"
+                ],
+            )
+        resolved_root, confined = self._confine(paths, field)
+        max_size = settings.attachment_max_size_mb * 1024 * 1024
+        max_total = settings.attachment_max_total_size_mb * 1024 * 1024
+        size_limit = f"EXCHANGE_ATTACHMENT_MAX_SIZE_MB={settings.attachment_max_size_mb}"
+        total_limit = (
+            f"EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB={settings.attachment_max_total_size_mb}"
+        )
+        opened: list[tuple[Path, Path, int]] = []
+        try:
+            missing: list[Path] = []
+            for named, relative in confined:
+                try:
+                    fd = _open_beneath(resolved_root, relative, _SOURCE_FILE_FLAGS)
+                except FileNotFoundError:
+                    missing.append(named)
+                    continue
+                except OSError as exc:
+                    raise _invalid_paths(
+                        field,
+                        "one or more attachments could not be opened",
+                        [f"cannot open {named}: {exc.strerror}"],
+                    ) from exc
+                opened.append((named, relative, fd))
+            if missing:
+                raise _invalid_paths(
+                    field,
+                    "one or more attachments do not exist",
+                    [f"missing file: {path}" for path in missing],
+                )
+
+            stats = [(named, os.fstat(fd)) for named, _, fd in opened]
+            not_regular = [named for named, info in stats if not stat.S_ISREG(info.st_mode)]
+            if not_regular:
+                raise _invalid_paths(
+                    field,
+                    "one or more attachments are not regular files",
+                    [f"not a regular file: {path}" for path in not_regular],
+                )
+            oversized = [(named, info.st_size) for named, info in stats if info.st_size > max_size]
+            if oversized:
+                raise _invalid_paths(
+                    field,
+                    "one or more attachments exceed the configured size limit",
+                    [
+                        f"file exceeds {size_limit}: {path} ({size} bytes)"
+                        for path, size in oversized
+                    ],
+                )
+            total = sum(info.st_size for _, info in stats)
+            if total > max_total:
+                raise _invalid_paths(
+                    field,
+                    "total attachment size exceeds the configured limit",
+                    [f"combined size {total} bytes exceeds {total_limit}"],
+                )
+
+            attachments: list[FileAttachment] = []
+            total = 0
+            for named, relative, fd in opened:
+                # Bounded: a file grown since fstat cannot be read unboundedly. The
+                # finally below owns every descriptor, hence closefd=False.
+                with open(fd, "rb", closefd=False) as handle:
+                    content = handle.read(max_size + 1)
+                if len(content) > max_size:
+                    raise _invalid_paths(
+                        field,
+                        "one or more attachments exceed the configured size limit",
+                        [f"file exceeds {size_limit}: {named} (more than {max_size} bytes)"],
+                    )
+                total += len(content)
+                if total > max_total:
+                    raise _invalid_paths(
+                        field,
+                        "total attachment size exceeds the configured limit",
+                        [f"combined size exceeds {total_limit}"],
+                    )
+                attachments.append(FileAttachment(name=relative.name, content=content))
+            return attachments
         finally:
-            os.close(current_fd)
-        return fd, resolved_path
+            for _, _, fd in opened:
+                os.close(fd)
 
     def _to_folder_info(self, folder: Folder, depth: int) -> FolderInfo:
         children = []
@@ -922,8 +998,9 @@ class EmailOperationsMixin(BaseEWSBackend):
                     CreateReplyDraftRequest.model_validate(request.model_dump())
                 )
                 return self.send_draft(SendDraftRequest(id=draft.id))
+            attachments = self._read_attachments(request.attachments)
             response = self._reply_response(request)
-            return self._send_response_object(response, request.attachments)
+            return self._send_response_object(response, attachments)
 
     def _reply_response(self, request: ReplyEmailRequest) -> Any:
         # exchangelib only implements create_reply and create_reply_all on Message.
@@ -944,20 +1021,23 @@ class EmailOperationsMixin(BaseEWSBackend):
         return response
 
     def create_reply_draft(self, request: CreateReplyDraftRequest) -> ActionResult:
+        attachments = self._read_attachments(request.attachments)
         with self._ews_errors(item_id=request.id):
             response = self._reply_response(request)
             draft = response.save(self.account.drafts)
-            if request.attachments or request.mentions:
+            if attachments or request.mentions:
                 message = self._fetch_item(
                     draft.id, folder=self.account.drafts, expected_type=Message
                 )
                 if request.mentions:
                     message.x_mentions = self._mention_header(request.mentions)
                     message.save(update_fields=["x_mentions"])
-                self._attach_files(message, request.attachments)
+                for attachment in attachments:
+                    message.attach(attachment)
             return ActionResult(id=draft.id, status="draft")
 
     def forward_email(self, request: ForwardEmailRequest) -> SendResult:
+        attachments = self._read_attachments(request.attachments)
         item = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
         with self._ews_errors(item_id=request.id):
             response = item.create_forward(
@@ -965,9 +1045,9 @@ class EmailOperationsMixin(BaseEWSBackend):
                 body=self._with_signature(request.comment or "", "text", request.include_signature),
                 to_recipients=[self._mailbox(address) for address in request.to],
             )
-            return self._send_response_object(response, request.attachments)
+            return self._send_response_object(response, attachments)
 
-    def _send_response_object(self, response: Any, attachments: list[Path]) -> SendResult:
+    def _send_response_object(self, response: Any, attachments: list[FileAttachment]) -> SendResult:
         # create_reply/create_reply_all/create_forward response objects have no attachments
         # field of their own, so attachments require saving as a draft first, then attaching.
         # Neither path hands back the sent-copy ID. Report submission only; use
@@ -977,7 +1057,8 @@ class EmailOperationsMixin(BaseEWSBackend):
             return SendResult(id=None, status="submitted")
         draft = response.save(self.account.drafts)
         message = self._fetch_item(draft.id, folder=self.account.drafts, expected_type=Message)
-        self._attach_files(message, attachments)
+        for attachment in attachments:
+            message.attach(attachment)
         message.send(copy_to_folder=self.account.sent)
         return SendResult(id=None, status="submitted")
 
@@ -1237,6 +1318,9 @@ class EmailOperationsMixin(BaseEWSBackend):
             return ActionResult(id=message.id or "", status="draft")
 
     def update_draft(self, request: UpdateDraftRequest) -> ActionResult:
+        # Read the replacement set before touching the draft: a rejected file must not
+        # cost the draft the attachments it already has.
+        attachments = self._read_attachments(request.attachments or [])
         item = self._fetch_item(request.id, folder=self.account.drafts, expected_type=Message)
         updated_fields: list[str] = []
         save_fields: list[str] = []
@@ -1273,7 +1357,8 @@ class EmailOperationsMixin(BaseEWSBackend):
                     updated_fields.append("to" if field == "to_recipients" else "cc")
             if "attachments" in fields_set:
                 item.detach(list(item.attachments))
-                self._attach_files(item, request.attachments or [])
+                for attachment in attachments:
+                    item.attach(attachment)
                 updated_fields.append("attachments")
             if save_fields:
                 item.save(update_fields=save_fields)
@@ -1342,34 +1427,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         return result
 
     def add_attachment(self, request: AddAttachmentRequest) -> ActionResult:
-        path = request.path
-        if not path.is_absolute():
-            root = self.settings.attachment_root
-            if root is None:
-                raise APIError(
-                    "validation_error",
-                    "relative attachment paths need EXCHANGE_ATTACHMENT_ROOT",
-                    details=[
-                        {
-                            "field": "path",
-                            "reason": "set EXCHANGE_ATTACHMENT_ROOT or pass an absolute path",
-                        }
-                    ],
-                )
-            # A relative path means "relative to the configured root" -- resolving
-            # it against the server's cwd would attach whatever happens to lie there.
-            path = root / path
-        if not path.is_file():
-            raise APIError(
-                "validation_error",
-                "attachment file does not exist",
-                details=[{"field": "path", "reason": f"no such file: {path}"}],
-            )
+        attachments = self._read_attachments([request.path], field="path")
         item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
         with self._ews_errors(item_id=request.email_id):
-            # Same fd-validated read path as outgoing mail, so a FIFO or a file
-            # swapped after the stat gets rejected here too.
-            self._attach_files(item, [path])
+            for attachment in attachments:
+                item.attach(attachment)
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])
 
     def delete_attachment(self, request: DeleteAttachmentRequest) -> ActionResult:
@@ -1429,13 +1491,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         )
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
-        item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
-        target_dir = Path(request.save_path) if request.save_path else Path(tempfile.gettempdir())
-        directory_fd, target_dir = self._open_download_directory(
-            target_dir, confined=request.save_path is not None
-        )
+        # The destination is validated before Exchange is asked for anything.
+        directory_fd, target_dir = self._open_download_directory(request.save_path)
         max_size_bytes = self.settings.attachment_max_size_mb * 1024 * 1024
         try:
+            item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
             for attachment in getattr(item, "attachments", None) or []:
                 attachment_id = getattr(getattr(attachment, "attachment_id", None), "id", None)
                 if attachment_id == request.attachment_id:
@@ -1468,38 +1528,37 @@ class EmailOperationsMixin(BaseEWSBackend):
         finally:
             os.close(directory_fd)
 
-    def _open_download_directory(self, path: Path, *, confined: bool) -> tuple[int, Path]:
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        if not confined:
+    def _open_download_directory(self, save_path: Path | None) -> tuple[int, Path]:
+        """Open (creating as needed) the directory get_attachment writes into.
+
+        save_path is confined to EXCHANGE_ATTACHMENT_ROOT like every other local path,
+        and walked from the opened root without following symlinks, so a component
+        swapped after the confinement check cannot redirect the write.
+        """
+        if save_path is None:
+            path = Path(tempfile.gettempdir())
             path.mkdir(parents=True, exist_ok=True)
-            return os.open(path, directory_flags), path.resolve()
+            return os.open(path, _DIRECTORY_FLAGS), path.resolve()
 
-        root = self.settings.attachment_root
-        if root is None:
-            raise APIError("validation_error", "EXCHANGE_ATTACHMENT_ROOT is not configured")
+        resolved_root, [(named, relative)] = self._confine([save_path], "save_path")
+        current_fd: int | None = None
         try:
-            resolved_root = root.resolve(strict=True)
-            normalized = path.resolve(strict=False)
-            relative = normalized.relative_to(resolved_root)
-        except (FileNotFoundError, ValueError) as exc:
-            raise APIError(
-                "validation_error", "save_path is outside EXCHANGE_ATTACHMENT_ROOT"
-            ) from exc
-
-        current_fd = os.open(resolved_root, directory_flags)
-        try:
+            current_fd = os.open(resolved_root, _DIRECTORY_FLAGS)
             for part in relative.parts:
-                try:
+                with contextlib.suppress(FileExistsError):
                     os.mkdir(part, mode=0o700, dir_fd=current_fd)
-                except FileExistsError:
-                    pass
-                next_fd = os.open(part, directory_flags, dir_fd=current_fd)
+                next_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=current_fd)
                 os.close(current_fd)
                 current_fd = next_fd
-            return current_fd, normalized
-        except Exception:
-            os.close(current_fd)
-            raise
+        except OSError as exc:
+            if current_fd is not None:
+                os.close(current_fd)
+            raise _invalid_paths(
+                "save_path",
+                "save_path is not a usable directory under EXCHANGE_ATTACHMENT_ROOT",
+                [f"cannot use {named}: {exc.strerror}"],
+            ) from exc
+        return current_fd, resolved_root / relative
 
     def _save_attachment(self, attachment: Any, fd: int, max_size_bytes: int) -> int:
         with os.fdopen(fd, "wb") as dest:

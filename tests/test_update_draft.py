@@ -166,25 +166,21 @@ def test_update_draft_maps_exceptions_from_save() -> None:
         backend.update_draft(UpdateDraftRequest(id="draft-1", subject="New subject"))
 
 
-def test_validate_outgoing_attachments_if_set_skips_when_attachments_omitted() -> None:
-    from types import SimpleNamespace as NS
+def test_update_draft_keeps_existing_attachments_when_the_replacement_is_rejected(
+    tmp_path,
+) -> None:
+    events: list[tuple] = []
+    draft = _fake_draft(events)
+    old_attachment = object()
+    draft.attachments = [old_attachment]
+    backend = _backend_with_draft(draft)
+    backend.settings.attachment_root = tmp_path
 
-    from outlook_mcp.tools.email import _validate_outgoing_attachments_if_set
+    with pytest.raises(APIError) as excinfo:
+        backend.update_draft(
+            UpdateDraftRequest(id="draft-1", attachments=[tmp_path / "missing.txt"])
+        )
 
-    client = NS(settings=NS(attachment_root=None))
-    # attachments is None (field omitted) -- must not raise even without
-    # EXCHANGE_ATTACHMENT_ROOT configured.
-    _validate_outgoing_attachments_if_set(client, UpdateDraftRequest(id="draft-1"))
-
-
-def test_validate_outgoing_attachments_if_set_validates_when_attachments_given() -> None:
-    from types import SimpleNamespace as NS
-
-    from outlook_mcp.errors import APIError
-    from outlook_mcp.tools.email import _validate_outgoing_attachments_if_set
-
-    client = NS(settings=NS(attachment_root=None))
-    request = UpdateDraftRequest(id="draft-1", attachments=["note.txt"])
-
-    with pytest.raises(APIError):
-        _validate_outgoing_attachments_if_set(client, request)
+    assert excinfo.value.code == "validation_error"
+    assert events == []
+    assert draft.attachments == [old_attachment]

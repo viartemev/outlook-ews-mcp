@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeExchangeBackend
 from exchangelib.errors import ErrorAccessDenied, UnauthorizedError, UnknownTimeZone
 from exchangelib.ewsdatetime import EWSTimeZone
 
@@ -383,22 +382,6 @@ def test_attachment_metadata_maps_every_field(settings) -> None:
     assert meta.downloadable is True
 
 
-def test_attach_files_enforces_the_total_size_budget(settings, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "attachment_max_total_size_mb", 1)
-    one_mb = b"x" * (1024 * 1024)
-    first = tmp_path / "a.bin"
-    second = tmp_path / "b.bin"
-    first.write_bytes(one_mb)
-    second.write_bytes(one_mb)
-    backend = _backend(settings)
-    message = SimpleNamespace(attach=lambda a: None)
-
-    with pytest.raises(APIError) as excinfo:
-        backend._attach_files(message, [first, second])
-
-    assert excinfo.value.code == "validation_error"
-
-
 def test_sanitize_attachment_filename_fallbacks(settings) -> None:
     backend = _backend(settings)
     assert backend._sanitize_attachment_filename("..") == "attachment.bin"
@@ -669,18 +652,6 @@ def test_configure_logging_writes_to_a_file(tmp_path, settings, monkeypatch) -> 
             if handler not in before:
                 root.removeHandler(handler)
                 handler.close()
-
-
-def test_added_attachment_hook_resolves_relative_paths(tmp_path, settings, monkeypatch) -> None:
-    from outlook_mcp.exchange_client import ExchangeClient
-    from outlook_mcp.tools.email import _validate_added_attachment
-
-    monkeypatch.setattr(settings, "attachment_root", tmp_path)
-    (tmp_path / "note.txt").write_text("hi")
-    client = ExchangeClient(settings=settings, backend=FakeExchangeBackend())
-
-    # Does not raise: the relative path resolves under the root.
-    _validate_added_attachment(client, AddAttachmentRequest(email_id="email-1", path="note.txt"))
 
 
 def test_update_event_request_and_free_slot_reject_reversed_ranges() -> None:
