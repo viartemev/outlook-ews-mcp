@@ -166,8 +166,8 @@ class BaseEWSBackend:
         # single backoff step exceeds max_wait, not until total elapsed time does, so
         # a server that keeps answering "busy, retry in N seconds" (N under max_wait)
         # never stops retrying -- max_wait bounds one step, not the operation. Bounded,
-        # cumulative retrying lives in ExchangeClient._retry_read instead, and only
-        # wraps read-only calls (see exchange_client/facade.py); _map_exception below
+        # cumulative retrying lives in ToolRegistry._retry_read instead, and only
+        # wraps read-only tools (see server.py); _map_exception below
         # marks which raw exceptions are safe for that loop to retry on.
         retry_policy = FailFast()
         credentials = Credentials(username=auth.username, password=auth.password)
@@ -657,8 +657,8 @@ class BaseEWSBackend:
             ),
         ):
             # FailFast means these surface on the first occurrence instead of being
-            # retried internally by exchangelib -- safe for ExchangeClient to retry
-            # itself on read-only calls, bounded by a deadline (see facade.py).
+            # retried internally by exchangelib -- safe for ToolRegistry to retry
+            # itself on read-only tools, bounded by a deadline (see server.py).
             logger.warning("Exchange reported itself busy: %s", type(exc).__name__)
             busy_error = ExchangeUnavailableError("exchange reported itself busy; try again")
             busy_error.retryable = True
@@ -711,7 +711,7 @@ class BaseEWSBackend:
                 failed.append(BulkItemFailure(id=item_id, error=exc.code, message=exc.message))
         return BulkResult(succeeded=succeeded, failed=failed)
 
-    def ping(self) -> PingResult:
+    def ping_exchange(self) -> PingResult:
         started = datetime.now(UTC)
         account = self.account
         with self._ews_errors():

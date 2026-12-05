@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from outlook_mcp.tools.email import get_emails, search_emails
 
-
-def test_search_emails(client) -> None:
-    result = search_emails(client, {"folder": "inbox", "limit": 5, "unread_only": True})
+def test_search_emails(registry) -> None:
+    result, is_error = registry.call(
+        "search_emails", {"folder": "inbox", "limit": 5, "unread_only": True}
+    )
+    assert is_error is False
     assert result[0]["id"] == "email-1"
     assert result[0]["is_read"] is False
 
 
-def test_get_emails(client) -> None:
-    result = get_emails(client, {"ids": ["email-1"]})
+def test_get_emails(registry) -> None:
+    result, is_error = registry.call("get_emails", {"ids": ["email-1"]})
+    assert is_error is False
     assert result["failed"] == []
     [email] = result["emails"]
     assert email["id"] == "email-1"

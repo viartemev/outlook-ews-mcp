@@ -21,7 +21,7 @@ class APIError(Exception):
         self.details = details or []
         self.extra = extra or {}
         #: Set by exchange_client/base.py for errors that mean "Exchange reported
-        #: itself busy" -- safe for ExchangeClient to retry on read-only calls,
+        #: itself busy" -- safe for ToolRegistry to retry on read-only tools,
         #: bounded by a deadline. Not surfaced in to_dict(); it's an internal signal
         #: for the retry loop, not part of the MCP error payload.
         self.retryable = retryable

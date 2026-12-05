@@ -26,23 +26,23 @@ def test_fastmcp_preserves_omission(model_name, extra) -> None:
         captured.append(arguments)
         return {}, False
 
-    spec = ToolSpec("patch", "Patch", lambda c, a: None, request_model=model)
+    spec = ToolSpec("patch", "Patch", request_model=model)
     tool = Tool.from_function(bind_mcp_tool(call, spec))
     arguments = {"id": "item-1", **extra}
     anyio.run(lambda: tool.run(arguments))
     assert captured == [arguments]
 
 
-def test_update_draft_through_fastmcp_preserves_other_fields(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+def test_update_draft_through_fastmcp_preserves_other_fields(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     tool = server._tool_manager._tools["update_draft"]
     result = anyio.run(lambda: tool.run({"id": "draft-1", "to": ["a@example.com"]}))
     assert not result.isError
     assert result.structuredContent["updated_fields"] == ["to"]
 
 
-def test_create_reply_draft_is_registered_without_send(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+def test_create_reply_draft_is_registered_without_send(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     tool = server._tool_manager._tools["create_reply_draft"]
     result = anyio.run(lambda: tool.run({"id": "source", "body": "Reply"}))
     assert not result.isError
@@ -50,12 +50,11 @@ def test_create_reply_draft_is_registered_without_send(client, settings) -> None
     assert tool.annotations.destructiveHint is False
 
 
-def test_bind_mcp_tool_exposes_request_schema(client, settings) -> None:
-    registry = build_registry(settings=settings, client=client)
+def test_bind_mcp_tool_exposes_request_schema(fake_backend, settings) -> None:
+    registry = build_registry(settings=settings, backend=fake_backend)
     spec = ToolSpec(
         "search_emails",
         "List or search emails in a folder",
-        lambda client, arguments: None,
         request_model=SearchEmailsRequest,
         response_model=list[EmailSummary],
     )
@@ -74,17 +73,16 @@ def test_bind_mcp_tool_exposes_request_schema(client, settings) -> None:
     assert "kwargs" not in schema["properties"]
 
 
-def test_bind_mcp_tool_publishes_field_constraints(client, settings) -> None:
+def test_bind_mcp_tool_publishes_field_constraints(fake_backend, settings) -> None:
     """Regression guard: the dynamic tool signature used to carry only
     field.annotation, so ge/le/min_length constraints on the request model
     never reached the published MCP tool schema."""
     from outlook_mcp.models import SendEmailRequest
 
-    registry = build_registry(settings=settings, client=client)
+    registry = build_registry(settings=settings, backend=fake_backend)
     spec = ToolSpec(
         "search_emails",
         "List or search emails in a folder",
-        lambda client, arguments: None,
         request_model=SearchEmailsRequest,
     )
     tool_fn = bind_mcp_tool(registry.call, spec)
@@ -102,7 +100,6 @@ def test_bind_mcp_tool_publishes_field_constraints(client, settings) -> None:
     send_spec = ToolSpec(
         "send_email",
         "Send an email",
-        lambda client, arguments: None,
         request_model=SendEmailRequest,
     )
     send_tool_fn = bind_mcp_tool(registry.call, send_spec)
@@ -111,12 +108,11 @@ def test_bind_mcp_tool_publishes_field_constraints(client, settings) -> None:
     assert send_tool.parameters["properties"]["to"]["minItems"] == 1
 
 
-def test_bind_mcp_tool_routes_flat_arguments(client, settings) -> None:
-    registry = build_registry(settings=settings, client=client)
+def test_bind_mcp_tool_routes_flat_arguments(fake_backend, settings) -> None:
+    registry = build_registry(settings=settings, backend=fake_backend)
     spec = ToolSpec(
         "search_contacts",
         "Search contacts",
-        lambda client, arguments: None,
         request_model=SearchContactsRequest,
     )
     tool_fn = bind_mcp_tool(registry.call, spec)
@@ -127,8 +123,8 @@ def test_bind_mcp_tool_routes_flat_arguments(client, settings) -> None:
     assert result.structuredContent["result"][0]["id"] == "contact-1"
 
 
-def test_build_mcp_server_registers_typed_tools(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+def test_build_mcp_server_registers_typed_tools(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     search = server._tool_manager._tools["search_emails"].parameters["properties"]
     read = server._tool_manager._tools["get_emails"].parameters["properties"]
 
@@ -140,8 +136,8 @@ def test_build_mcp_server_registers_typed_tools(client, settings) -> None:
     assert read["ids"]["maxItems"] == 50
 
 
-def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+def test_state_replacing_tools_are_marked_destructive(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
 
     for name in [
         "send_email",
@@ -161,8 +157,8 @@ def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
         assert server._tool_manager._tools[name].annotations.destructiveHint is False
 
 
-def test_registry_rejects_legacy_kwargs_wrapper(client, settings) -> None:
-    registry = build_registry(settings=settings, client=client)
+def test_registry_rejects_legacy_kwargs_wrapper(fake_backend, settings) -> None:
+    registry = build_registry(settings=settings, backend=fake_backend)
     payload, is_error = registry.call("search_contacts", {"kwargs": {"query": "ivan"}})
     assert is_error is True
     assert payload["error"] == "validation_error"

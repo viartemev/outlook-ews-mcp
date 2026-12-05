@@ -50,8 +50,8 @@ testable Python service — no direct mailbox scripting required.
 - **Folders & attachments** — folder CRUD and attachment download
 - **Auth** — `NTLM` and `Basic` against on-prem Exchange
 - **Transport** — `stdio`, Streamable HTTP and (deprecated) SSE; HTTP requires a bearer token
-- **Architecture** — centralized error mapping through a single `ExchangeClient`
-  abstraction (see [Project notes](#project-notes))
+- **Architecture** — every tool is one `ExchangeBackend` method behind one registry
+  that validates, retries and maps errors (see [Project notes](#project-notes))
 - **Safety** — a privacy-safer smoke check by default (see [Smoke check](#smoke-check))
 - **Ops** — Docker image plus GitHub and GitLab CI/CD pipelines included
 
@@ -379,7 +379,7 @@ runs it in worker threads and admits calls through one shared FIFO queue.
   waited out instead, bounded by `EXCHANGE_TIMEOUT` plus
   `EXCHANGE_MAX_RETRY_WAIT_SECONDS`: the account's retry policy is fail-fast, so every
   EWS call raises on its first transient error rather than `exchangelib` retrying it
-  forever internally, and `ExchangeClient` retries only read-only calls itself, bounded
+  forever internally, and the tool registry retries only read-only tools itself, bounded
   by that wall-clock budget. Writes are never auto-retried. Overruns past the expected
   budget are logged.
 
@@ -474,8 +474,10 @@ uv run pytest -q
 
 ## Project notes
 
-- The implementation is centered around a single `ExchangeClient` abstraction so auth,
-  transport, retries, and error mapping stay centralized.
+- Each tool is a `ToolSpec` in `tool_specs.py` plus the `ExchangeBackend` method of the
+  same name; `ToolRegistry` (`server.py`) is the one place that validates arguments,
+  retries read-only calls and maps errors, so auth, transport, retries and error
+  handling stay centralized.
 - Errors are returned in a structured JSON form suitable for MCP `isError=true` handling.
 
 ## Contributing

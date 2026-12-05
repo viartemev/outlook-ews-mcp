@@ -10,8 +10,8 @@ from outlook_mcp.server import build_mcp_server
 pytestmark = pytest.mark.anyio
 
 
-async def test_call_tool_returns_structured_content(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+async def test_call_tool_returns_structured_content(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     async with create_connected_server_and_client_session(server) as session:
         result = await session.call_tool("search_contacts", {"query": "ivan"})
 
@@ -24,10 +24,12 @@ async def test_call_tool_returns_structured_content(client, settings) -> None:
     assert payload[0]["id"] == "contact-1"
 
 
-async def test_call_tool_reports_is_error_for_cross_field_validation(client, settings) -> None:
+async def test_call_tool_reports_is_error_for_cross_field_validation(
+    fake_backend, settings
+) -> None:
     """``end <= start`` only fails ExchangeModel's own validator, not FastMCP's
     per-field arguments schema, so this exercises our internal error mapping."""
-    server = build_mcp_server(settings=settings, client=client)
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     async with create_connected_server_and_client_session(server) as session:
         result = await session.call_tool(
             "list_events",
