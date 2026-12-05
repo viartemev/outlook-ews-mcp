@@ -488,7 +488,7 @@ def test_add_attachment_requires_a_root_for_relative_paths(settings) -> None:
 
 
 def test_add_attachment_names_a_missing_file(settings, tmp_path) -> None:
-    backend = _backend(settings)
+    backend = _backend(settings.model_copy(update={"attachment_root": tmp_path}))
 
     with pytest.raises(APIError) as excinfo:
         backend.add_attachment(

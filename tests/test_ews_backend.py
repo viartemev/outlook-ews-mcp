@@ -1282,21 +1282,17 @@ def test_forward_email_saves_draft_attaches_files_then_sends(settings, tmp_path)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
-def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
+def test_read_attachments_rejects_fifo_without_hanging(settings, tmp_path) -> None:
     """A FIFO with no writer connected would block open() forever without O_NONBLOCK."""
     backend = EWSExchangeBackend(settings)
     fifo_path = tmp_path / "pipe"
     os.mkfifo(fifo_path)
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("should not attach a FIFO")
-
     outcome: dict = {}
 
     def run() -> None:
         try:
-            backend._attach_files(FakeMessage(), [fifo_path])
+            backend._read_attachments([fifo_path])
         except BaseException as exc:  # noqa: BLE001
             outcome["error"] = exc
 
@@ -1304,7 +1300,7 @@ def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
     thread.start()
     thread.join(timeout=5)
 
-    assert not thread.is_alive(), "_attach_files hung opening a FIFO with no writer"
+    assert not thread.is_alive(), "_read_attachments hung opening a FIFO with no writer"
     error = outcome.get("error")
     assert isinstance(error, APIError)
     assert error.code == "validation_error"
@@ -1312,39 +1308,40 @@ def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="/dev/null device check is POSIX-specific")
-def test_attach_files_rejects_character_device(settings) -> None:
+def test_read_attachments_rejects_character_device(settings) -> None:
     settings.attachment_root = Path("/")
     backend = EWSExchangeBackend(settings)
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("should not attach a device file")
-
     with pytest.raises(APIError) as excinfo:
-        backend._attach_files(FakeMessage(), [Path(os.devnull)])
+        backend._read_attachments([Path(os.devnull)])
 
     assert excinfo.value.code == "validation_error"
     assert "not a regular file" in excinfo.value.details[0]["reason"]
 
 
-def test_attach_files_bounds_read_and_reports_oversize_from_actual_bytes(
-    settings, tmp_path
+def test_read_attachments_bounds_the_read_when_a_file_grew_after_fstat(
+    settings, tmp_path, monkeypatch
 ) -> None:
-    """The size check must come from bytes actually read, not the earlier path-based stat."""
+    """The size check must come from bytes actually read: a file that grows between
+    fstat and read must still be rejected, and never read past the limit."""
     settings.attachment_max_size_mb = 1
     backend = EWSExchangeBackend(settings)
     oversized = tmp_path / "big.bin"
-    oversized.write_bytes(b"x" * (1024 * 1024 + 1))
+    oversized.write_bytes(b"x" * (2 * 1024 * 1024))
+    real_fstat = os.fstat
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("oversized attachment must not be attached")
+    def fstat_before_growth(fd):
+        info = real_fstat(fd)
+        return os.stat_result((info.st_mode, *info[1:6], 0, *info[7:10]))
+
+    monkeypatch.setattr(os, "fstat", fstat_before_growth)
 
     with pytest.raises(APIError) as excinfo:
-        backend._attach_files(FakeMessage(), [oversized])
+        backend._read_attachments([oversized])
 
     assert excinfo.value.code == "validation_error"
     assert "EXCHANGE_ATTACHMENT_MAX_SIZE_MB=1" in excinfo.value.details[0]["reason"]
+    assert f"more than {1024 * 1024} bytes" in excinfo.value.details[0]["reason"]
 
 
 class _FakeFolder:

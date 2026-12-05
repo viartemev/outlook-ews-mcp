@@ -201,13 +201,15 @@ of `include_preview`. AQS cannot be combined with active structured filters.
   start against an `http://` `EXCHANGE_SERVER`; only override with
   `EXCHANGE_ALLOW_INSECURE_BASIC_AUTH=true` for a local/test server you control.
 - `get_attachment` writes files to disk, and `send_email`/`reply_email`/`forward_email`/
-  `create_draft` read local files (via `attachments`) and attach their contents to
-  outgoing mail. Combined with untrusted email content, this is a plausible path for
-  prompt-injected exfiltration of any file readable by the process. Local file access is
-  **refused by default** and only works once `EXCHANGE_ATTACHMENT_ROOT` is set to an
-  absolute directory, which then confines both `attachments` paths and `get_attachment`'s
-  `save_path` to that directory tree (an unset `save_path` still falls back to the system
-  temp directory).
+  `create_draft`/`create_reply_draft`/`update_draft`/`add_attachment` read local files and
+  attach their contents to outgoing mail. Combined with untrusted email content, this is a
+  plausible path for prompt-injected exfiltration of any file readable by the process.
+  Local file access is **refused by default** and only works once
+  `EXCHANGE_ATTACHMENT_ROOT` is set to an absolute directory, which then confines both
+  attachment paths and `get_attachment`'s `save_path` to that directory tree (an unset
+  `save_path` still falls back to the system temp directory). Relative paths are resolved
+  against that directory, never the server's working directory; symlinks may not lead out
+  of it.
 - `outlook-ews-mcp-smoke` is privacy-safe by default and prints only masked mailbox info
   plus counts; set `OUTLOOK_MCP_SMOKE_INCLUDE_DATA=true` only if you explicitly want real
   inbox/event data in stdout.
@@ -267,7 +269,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 | `EXCHANGE_ATTACHMENT_MAX_SIZE_MB` | `10` | Max size per attachment, enforced on both upload and `get_attachment` download (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_COUNT` | `10` | Max attachments on a single send/reply/forward/create_draft call (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB` | `25` | Max combined attachment size on a single call (1–500) |
-| `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`save_path`; set to an absolute directory to allow paths inside it |
+| `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`path`/`save_path`; set to an absolute directory to allow paths inside it (relative paths resolve against it) |
 | `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); `get_emails` also applies its batch budget |
 | `EXCHANGE_EMAIL_MIME_MAX_SIZE_MB` | `25` | Cap on raw MIME export size before base64 expansion (1–100) |
 | `EXCHANGE_SIGNATURE_TEXT` | unset | Appended to outgoing text bodies and replies/forwards. No EWS signature API exists, so this is configuration, not the mailbox's Outlook signature |
