@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from exchangelib import HTMLBody
 from exchangelib.errors import (
     ErrorAccessDenied,
     ErrorInvalidRestriction,
@@ -69,6 +70,8 @@ class StubThreadBackend(EWSExchangeBackend):
 
     def __init__(self, settings, items_by_folder: dict[str, list], anchor=None) -> None:
         super().__init__(settings)
+        # No server version: the body projection asks for text_body + unique_body.
+        self._account = SimpleNamespace()
         self._items_by_folder = items_by_folder
         self._anchor = anchor
 
@@ -155,6 +158,56 @@ def test_get_thread_keeps_the_newest_messages_when_truncating(settings) -> None:
     assert [message.id for message in thread.messages] == ["email-2", "email-3"]
     assert thread.truncated is True
     assert thread.message_count == 2
+
+
+def test_get_thread_returns_only_the_new_text_of_each_message(settings) -> None:
+    """Every reply quotes the ones before it, so full bodies grow quadratically
+    with the thread: the thread itself already carries the history."""
+    quoted = "Thanks, done.\n\n> Can you send the report?\n> Sure, tomorrow."
+    reply = _message("email-2", "Re: Report", 11, body=quoted)
+    reply.unique_body = "Thanks, done."
+    reply.body = HTMLBody(f"<p>{quoted}</p>")
+    backend = StubThreadBackend(settings, {"inbox": [reply]}, anchor=reply)
+
+    [message] = backend.get_thread(GetThreadRequest(id="email-2", folders=["inbox"])).messages
+
+    assert message.body_text == "Thanks, done."
+    assert message.body_html is None
+
+
+def test_get_thread_shares_one_body_budget_and_spends_it_on_the_newest_first(settings) -> None:
+    """Without a shared budget a 100-message thread could return up to 100 full
+    bodies. When the budget runs out, the oldest bodies give way, the same end
+    `limit` cuts from."""
+    messages = [_message(f"email-{hour}", "Hello", hour, body="x" * 40_000) for hour in (9, 10, 11)]
+    backend = StubThreadBackend(settings, {"inbox": messages}, anchor=messages[0])
+
+    thread = backend.get_thread(GetThreadRequest(id="email-9", folders=["inbox"]))
+
+    oldest, middle, newest = thread.messages
+    assert sum(len(message.body_text) for message in thread.messages) == 100_000
+    assert (len(newest.body_text), newest.truncated) == (40_000, False)
+    assert (len(middle.body_text), middle.truncated) == (40_000, False)
+    assert (len(oldest.body_text), oldest.truncated) == (20_000, True)
+
+
+def test_get_thread_fetches_the_anchor_without_mime_or_html(settings) -> None:
+    """A bare GetItem downloads ~100 fields per message, MIME content included."""
+    anchor = _message("email-1", "Hello", 10)
+    fetches: list[dict] = []
+
+    class RecordingBackend(StubThreadBackend):
+        def _fetch_item(self, item_id, folder=None, expected_type=None, **kwargs):
+            fetches.append(kwargs)
+            return anchor
+
+    backend = RecordingBackend(settings, {}, anchor=anchor)
+
+    backend.get_thread(GetThreadRequest(id="email-1", folders=["inbox"]))
+
+    [kwargs] = fetches
+    assert "unique_body" in kwargs["only_fields"]
+    assert not {"mime_content", "body", "headers"} & set(kwargs["only_fields"])
 
 
 def test_get_thread_always_contains_the_message_it_was_asked_about(settings) -> None:

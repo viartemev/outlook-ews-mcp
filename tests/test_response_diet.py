@@ -19,6 +19,7 @@ from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.exchange_client.calendar import _EVENT_SUMMARY_FIELDS
 from outlook_mcp.exchange_client.email import (
+    _EMAIL_FULL_FIELDS,
     _EMAIL_SUMMARY_FIELDS,
     _MAIL_ITEM_TYPES,
     _THREAD_CANDIDATE_FIELDS,
@@ -71,6 +72,7 @@ def _calendar_backend(settings, folder=None, item=None) -> EWSExchangeBackend:
     [
         (_EVENT_SUMMARY_FIELDS, CalendarItem),
         (_EMAIL_SUMMARY_FIELDS, Message),
+        (_EMAIL_FULL_FIELDS, Message),
         (_THREAD_CANDIDATE_FIELDS, Message),
     ],
 )
@@ -320,9 +322,11 @@ def _thin(item_id: str, hour: int) -> SimpleNamespace:
 def test_fetch_thread_bodies_refetches_everything_but_the_anchor(settings) -> None:
     anchor = _thin("email-anchor", 9)
     fetched_ids: list[list[str]] = []
+    projections: list[list[str]] = []
 
-    def fetch(ids):
+    def fetch(ids, only_fields):
         fetched_ids.append([item_id.id for item_id in ids])
+        projections.append(only_fields)
         return iter([SimpleNamespace(id=item_id.id, full=True) for item_id in ids])
 
     backend = EWSExchangeBackend(settings)
@@ -333,6 +337,10 @@ def test_fetch_thread_bodies_refetches_everything_but_the_anchor(settings) -> No
     )
 
     assert fetched_ids == [["email-1", "email-2"]], "the anchor must not be refetched"
+    # A bare GetItem would carry ~100 fields per message, MIME content included.
+    [fields] = projections
+    assert "unique_body" in fields
+    assert not {"mime_content", "body", "headers"} & set(fields)
     assert result[1] is anchor
     assert [getattr(item, "full", False) for item in result] == [True, False, True]
 
@@ -341,7 +349,7 @@ def test_fetch_thread_bodies_drops_a_message_deleted_between_the_phases(settings
     """ErrorItemNotFound for one id means that message genuinely no longer
     exists; the rest of the thread is still the right answer."""
 
-    def fetch(ids):
+    def fetch(ids, only_fields):
         return iter(
             [
                 SimpleNamespace(id="email-1", full=True),
@@ -358,7 +366,7 @@ def test_fetch_thread_bodies_drops_a_message_deleted_between_the_phases(settings
 
 
 def test_fetch_thread_bodies_surfaces_any_other_error(settings) -> None:
-    def fetch(ids):
+    def fetch(ids, only_fields):
         return iter([UnauthorizedError("bad creds")])
 
     backend = EWSExchangeBackend(settings)

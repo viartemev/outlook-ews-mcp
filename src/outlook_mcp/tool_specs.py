@@ -161,8 +161,10 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_thread",
-        "Get every message of a conversation in chronological order, bodies "
-        "included. Pass the id of any message in the thread, or a conversation_id "
+        "Get the messages of a conversation, oldest first, each with only its new "
+        "text as plain text (full text where Exchange has no unique body). Bodies share a "
+        "100,000-character budget spent newest first; use get_emails for a full or "
+        "HTML body. Pass the id of any message in the thread, or a conversation_id "
         "from a listing.",
         get_thread,
         request_model=models.GetThreadRequest,
