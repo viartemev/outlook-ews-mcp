@@ -421,9 +421,11 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_my_availability",
-        "Get free and busy slots. Set mailbox to check a colleague's calendar instead of your own",
+        "Get free and busy slots in a time range, recurring meetings included. Set mailbox "
+        "to check a colleague's calendar instead of your own. Fails with response_too_large "
+        "when the range holds more than 1000 events; narrow the range then",
         get_my_availability,
-        request_model=models.ListEventsRequest,
+        request_model=models.GetAvailabilityRequest,
         response_model=models.AvailabilityResult,
         read_only=True,
     ),

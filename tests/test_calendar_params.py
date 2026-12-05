@@ -14,11 +14,13 @@ from outlook_mcp.models import (
     BulkDeleteEventsRequest,
     CreateEventRequest,
     FindFreeSlotsRequest,
+    GetAvailabilityRequest,
     GetEventRequest,
     ListEventsRequest,
     RecurrencePattern,
     WorkHours,
 )
+from outlook_mcp.server import build_registry
 
 
 class FakeCalendarItem:
@@ -168,18 +170,68 @@ def test_list_events_honors_response_limit(settings) -> None:
     assert len(result) == 2
 
 
+def _availability_window() -> GetAvailabilityRequest:
+    return GetAvailabilityRequest(
+        start=datetime(2026, 4, 13, tzinfo=UTC), end=datetime(2026, 4, 14, tzinfo=UTC)
+    )
+
+
 def test_availability_refuses_to_compute_from_a_truncated_event_page(settings) -> None:
+    # The tool has no limit to raise, so the only way out is a narrower range.
     backend = EWSExchangeBackend(settings)
-    folder = FakeCalendarFolder([_fake_event(str(index), False) for index in range(3)])
+    folder = FakeCalendarFolder([_fake_event(str(index), False) for index in range(1001)])
     backend._account = SimpleNamespace(calendar=folder, default_timezone=UTC)
 
-    with pytest.raises(APIError, match="complete event set"):
-        backend.get_my_availability(
-            ListEventsRequest(
-                start=datetime(2026, 4, 13, tzinfo=UTC),
-                end=datetime(2026, 4, 14, tzinfo=UTC),
-                limit=2,
-            )
+    with pytest.raises(APIError, match="narrow the range") as excinfo:
+        backend.get_my_availability(_availability_window())
+
+    assert excinfo.value.code == "response_too_large"
+
+
+def test_availability_counts_recurring_meetings_as_busy(settings) -> None:
+    # A free slot on top of a weekly standup is a wrong answer, so recurring
+    # meetings are never left out of availability.
+    backend = EWSExchangeBackend(settings)
+    folder = FakeCalendarFolder([_fake_event("standup", True)])
+    backend._account = SimpleNamespace(calendar=folder, default_timezone=UTC)
+
+    result = backend.get_my_availability(_availability_window())
+
+    assert [(slot.start.hour, slot.end.hour, slot.subject) for slot in result.busy_slots] == [
+        (9, 9, "Standup")
+    ]
+    assert all(
+        slot.end <= result.busy_slots[0].start or slot.start >= result.busy_slots[0].end
+        for slot in result.free_slots
+    )
+
+
+@pytest.mark.parametrize("field", ["include_recurring", "limit"])
+def test_availability_tool_rejects_listing_options(client, settings, field) -> None:
+    # Either option let a caller compute availability from a partial event set.
+    registry = build_registry(settings=settings, client=client)
+    window = {"start": "2026-04-13T00:00:00+00:00", "end": "2026-04-14T00:00:00+00:00"}
+
+    payload, is_error = registry.call(
+        "get_my_availability", {**window, field: {"include_recurring": False, "limit": 10}[field]}
+    )
+
+    assert is_error
+    assert payload["error"] == "validation_error"
+    assert [detail["field"] for detail in payload["details"]] == [field]
+
+
+def test_availability_request_validates_its_range() -> None:
+    with pytest.raises(ValidationError, match="end must be greater than start"):
+        GetAvailabilityRequest(
+            start=datetime(2026, 4, 14, tzinfo=UTC), end=datetime(2026, 4, 13, tzinfo=UTC)
+        )
+    with pytest.raises(ValidationError, match="mailbox cannot be combined with calendar_id"):
+        GetAvailabilityRequest(
+            start=datetime(2026, 4, 13, tzinfo=UTC),
+            end=datetime(2026, 4, 14, tzinfo=UTC),
+            mailbox="colleague@example.com",
+            calendar_id="cal-1",
         )
 
 

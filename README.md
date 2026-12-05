@@ -155,7 +155,7 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | `find_free_slots` | Find open meeting time slots | ✅ |
 | `delete_events` | Delete one or more event IDs, with per-item results | |
 | `respond_to_invites` | Respond to one or more invite IDs, with per-item results | |
-| `get_my_availability` | Get free/busy slots; pass `mailbox` for a colleague's calendar | ✅ |
+| `get_my_availability` | Get free/busy slots in a time range, recurring meetings always included; pass `mailbox` for a colleague's calendar. A range with more than 1000 events fails with `response_too_large`: narrow it | ✅ |
 | `list_calendars` | List calendars | ✅ |
 | `list_room_lists` | List Room Finder room lists (groups of meeting rooms) | ✅ |
 | `list_rooms` | List the meeting rooms in a Room Finder room list | ✅ |

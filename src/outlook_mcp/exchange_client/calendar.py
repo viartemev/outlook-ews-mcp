@@ -18,11 +18,13 @@ from exchangelib.recurrence import (
 
 from ..errors import APIError, PermissionDeniedError
 from ..models import (
+    MAX_EVENTS,
     ActionResult,
     AvailabilityResult,
     BulkDeleteEventsRequest,
     BulkRespondToInvitesRequest,
     BulkResult,
+    BusySlot,
     CalendarEvent,
     CalendarInfo,
     CreateEventRequest,
@@ -30,6 +32,7 @@ from ..models import (
     EmailAddress,
     FindFreeSlotsRequest,
     FreeSlot,
+    GetAvailabilityRequest,
     GetEventRequest,
     ListEventsRequest,
     ListRoomsRequest,
@@ -599,19 +602,24 @@ class CalendarOperationsMixin(BaseEWSBackend):
         day_start, day_end = work_hours
         return slot_start.time() >= day_start and slot_end.time() <= day_end
 
-    def get_my_availability(self, request: ListEventsRequest) -> AvailabilityResult:
-        events, truncated = self._list_events_page(request)
+    def get_my_availability(self, request: GetAvailabilityRequest) -> AvailabilityResult:
+        # Recurring meetings always count, and the whole window has to fit in one
+        # read: leaving either out would report busy time as free.
+        events, truncated = self._list_events_page(
+            ListEventsRequest(**request.model_dump(), include_recurring=True, limit=MAX_EVENTS)
+        )
         if truncated:
             raise APIError(
                 "response_too_large",
-                "availability needs the complete event set; narrow the range or increase limit",
+                "availability needs the complete event set and the range holds more than "
+                f"{MAX_EVENTS} events; narrow the range",
             )
         # "Free" appointments are placeholders (e.g. reminders, holidays) that
         # don't actually block time -- only exclude those from busy time, the
         # same threshold find_free_slots applies to the EWS merged free/busy view.
         busy_events = [event for event in events if event.free_busy_status != "free"]
         busy_slots = [
-            {"start": event.start, "end": event.end, "subject": event.subject}
+            BusySlot(start=event.start, end=event.end, subject=event.subject)
             for event in busy_events
         ]
         target_account = (

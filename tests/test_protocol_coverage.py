@@ -65,6 +65,9 @@ def _sample_request(method_name: str):
         models.ListEventsRequest: models.ListEventsRequest(
             start="2026-04-13T09:00:00+00:00", end="2026-04-13T18:00:00+00:00"
         ),
+        models.GetAvailabilityRequest: models.GetAvailabilityRequest(
+            start="2026-04-13T09:00:00+00:00", end="2026-04-13T18:00:00+00:00"
+        ),
         models.GetEventRequest: models.GetEventRequest(id="event-1"),
         models.CreateEventRequest: models.CreateEventRequest(
             subject="Sync", start="2026-04-13T09:00:00+00:00", end="2026-04-13T10:00:00+00:00"
