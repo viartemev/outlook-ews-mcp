@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import base64
 import errno
+import io
 import logging
 import os
 import re
 import stat
-import tempfile
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 from exchangelib import Account, FileAttachment, Folder, HTMLBody, ItemAttachment, Message, Q
@@ -1430,50 +1430,58 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
         item = self._fetch_item(request.email_id, expected_type=_MAIL_ITEM_TYPES)
-        target_dir = Path(request.save_path) if request.save_path else Path(tempfile.gettempdir())
-        directory_fd, target_dir = self._open_download_directory(
-            target_dir, confined=request.save_path is not None
+        attachment = next(
+            (
+                candidate
+                for candidate in getattr(item, "attachments", None) or []
+                if getattr(getattr(candidate, "attachment_id", None), "id", None)
+                == request.attachment_id
+            ),
+            None,
         )
-        max_size_bytes = self.settings.attachment_max_size_mb * 1024 * 1024
-        try:
-            for attachment in getattr(item, "attachments", None) or []:
-                attachment_id = getattr(getattr(attachment, "attachment_id", None), "id", None)
-                if attachment_id == request.attachment_id:
-                    if isinstance(attachment, ItemAttachment):
-                        raise APIError(
-                            "validation_error",
-                            "attachment is an embedded Exchange item and cannot be "
-                            "downloaded as a file",
-                        )
-                    self._check_attachment_size(getattr(attachment, "size", None), max_size_bytes)
-                    filename = self._sanitize_attachment_filename(getattr(attachment, "name", None))
-                    fd, path = self._create_new_file(
-                        target_dir / filename, directory_fd=directory_fd
-                    )
-                    try:
-                        size = self._save_attachment(attachment, fd, max_size_bytes)
-                    except APIError:
-                        os.unlink(path.name, dir_fd=directory_fd)
-                        raise
-                    except Exception as exc:
-                        os.unlink(path.name, dir_fd=directory_fd)
-                        raise self._map_exception(exc, item_id=request.email_id) from exc
-                    return AttachmentResult(
-                        filename=filename,
-                        size=size,
-                        saved_path=str(path),
-                        content_type=getattr(attachment, "content_type", None),
-                    )
+        if attachment is None:
             raise NotFoundError(request.attachment_id)
+        if isinstance(attachment, ItemAttachment):
+            raise APIError(
+                "validation_error",
+                "attachment is an embedded Exchange item and cannot be downloaded as a file",
+            )
+        max_size_bytes = self.settings.attachment_max_size_mb * 1024 * 1024
+        self._check_attachment_size(getattr(attachment, "size", None), max_size_bytes)
+        filename = self._sanitize_attachment_filename(getattr(attachment, "name", None))
+        content_type = getattr(attachment, "content_type", None)
+
+        if request.save_path is None:
+            # The client may not share this machine's disk (HTTP transports, a
+            # container), so the bytes travel in the response itself.
+            buffer = io.BytesIO()
+            with self._ews_errors(item_id=request.email_id):
+                size = self._copy_attachment(attachment, buffer, max_size_bytes)
+            return AttachmentResult(
+                filename=filename,
+                size=size,
+                content_type=content_type,
+                content_base64=base64.b64encode(buffer.getvalue()).decode("ascii"),
+            )
+
+        directory_fd, target_dir = self._open_download_directory(Path(request.save_path))
+        try:
+            fd, path = self._create_new_file(target_dir / filename, directory_fd=directory_fd)
+            try:
+                with self._ews_errors(item_id=request.email_id), os.fdopen(fd, "wb") as dest:
+                    size = self._copy_attachment(attachment, dest, max_size_bytes)
+            except APIError:
+                os.unlink(path.name, dir_fd=directory_fd)
+                raise
         finally:
             os.close(directory_fd)
+        return AttachmentResult(
+            filename=filename, size=size, content_type=content_type, saved_path=str(path)
+        )
 
-    def _open_download_directory(self, path: Path, *, confined: bool) -> tuple[int, Path]:
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        if not confined:
-            path.mkdir(parents=True, exist_ok=True)
-            return os.open(path, directory_flags), path.resolve()
-
+    def _open_download_directory(self, path: Path) -> tuple[int, Path]:
+        """Open save_path beneath EXCHANGE_ATTACHMENT_ROOT, creating it as needed,
+        without following symlinks at any component."""
         root = self.settings.attachment_root
         if root is None:
             raise APIError("validation_error", "EXCHANGE_ATTACHMENT_ROOT is not configured")
@@ -1486,6 +1494,7 @@ class EmailOperationsMixin(BaseEWSBackend):
                 "validation_error", "save_path is outside EXCHANGE_ATTACHMENT_ROOT"
             ) from exc
 
+        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         current_fd = os.open(resolved_root, directory_flags)
         try:
             for part in relative.parts:
@@ -1501,27 +1510,26 @@ class EmailOperationsMixin(BaseEWSBackend):
             os.close(current_fd)
             raise
 
-    def _save_attachment(self, attachment: Any, fd: int, max_size_bytes: int) -> int:
-        with os.fdopen(fd, "wb") as dest:
-            if not hasattr(attachment, "fp"):
-                content = attachment.content
-                self._check_attachment_size(len(content), max_size_bytes)
-                dest.write(content)
-                return len(content)
-            # FileAttachment.fp streams the content from the GetAttachment service in
-            # chunks instead of buffering the whole thing in memory (as .content does),
-            # so an oversized attachment can be caught -- and the partial file
-            # discarded by the caller -- without ever holding it all in RAM.
-            written = 0
-            with attachment.fp as source:
-                while True:
-                    chunk = source.read(65536)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    self._check_attachment_size(written, max_size_bytes)
-                    dest.write(chunk)
-            return written
+    def _copy_attachment(self, attachment: Any, dest: BinaryIO, max_size_bytes: int) -> int:
+        if not hasattr(attachment, "fp"):
+            content = attachment.content
+            self._check_attachment_size(len(content), max_size_bytes)
+            dest.write(content)
+            return len(content)
+        # FileAttachment.fp streams the content from the GetAttachment service in
+        # chunks instead of buffering the whole thing in memory (as .content does),
+        # so an oversized attachment is caught -- and a partial file discarded by
+        # the caller -- without ever holding more than the limit in RAM.
+        written = 0
+        with attachment.fp as source:
+            while True:
+                chunk = source.read(65536)
+                if not chunk:
+                    break
+                written += len(chunk)
+                self._check_attachment_size(written, max_size_bytes)
+                dest.write(chunk)
+        return written
 
     def _check_attachment_size(self, size: int | None, max_size_bytes: int) -> None:
         if size is not None and size > max_size_bytes:

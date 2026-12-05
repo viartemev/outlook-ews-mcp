@@ -277,12 +277,15 @@ class FakeExchangeBackend:
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
-        target = request.save_path or Path("/tmp/test.txt")
+        if request.save_path is None:
+            return AttachmentResult(
+                filename="test.txt", size=5, content_type="text/plain", content_base64="aGVsbG8="
+            )
         return AttachmentResult(
             filename="test.txt",
             size=5,
-            saved_path=str(target),
             content_type="text/plain",
+            saved_path=str(Path(request.save_path) / "test.txt"),
         )
 
     def list_events(self, request: ListEventsRequest) -> list[CalendarEvent]:

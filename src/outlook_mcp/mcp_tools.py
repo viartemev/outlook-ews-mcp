@@ -185,7 +185,7 @@ class ToolSpec:
     read_only: bool = False
     destructive: bool = False
     #: Changes nothing in the mailbox even though read_only is False, because it
-    #: writes somewhere else (get_attachment saves to local disk). read_only is
+    #: writes somewhere else (get_attachment can save to local disk). read_only is
     #: what clients see as readOnlyHint and may auto-approve on, so it must stay
     #: honest; this flag only lets the gateway run the tool alongside reads.
     mailbox_read_only: bool = False

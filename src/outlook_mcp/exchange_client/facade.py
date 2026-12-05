@@ -218,9 +218,10 @@ class ExchangeClient:
         return self.backend.delete_attachment(request)
 
     def get_attachment(self, request: GetAttachmentRequest) -> AttachmentResult:
-        # Not retried: it writes the downloaded content to local disk, so a retried
-        # call after a partial download risks leaving an orphaned file behind
-        # (_create_new_file never overwrites, it picks a new suffixed name each attempt).
+        # Not retried: with save_path it writes the downloaded content to local disk,
+        # so a retried call after a partial download risks leaving an orphaned file
+        # behind (_create_new_file never overwrites, it picks a new suffixed name each
+        # attempt).
         return self.backend.get_attachment(request)
 
     def get_email_mime(self, request: GetEmailMimeRequest) -> EmailMimeResult:
