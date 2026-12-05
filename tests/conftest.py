@@ -268,7 +268,14 @@ class FakeExchangeBackend:
         return ActionResult(id=request.id, status="updated", updated_fields=updated_fields)
 
     def send_draft(self, request: SendDraftRequest) -> SendResult:
-        return SendResult(id="sent-copy-1", status="sent_confirmed")
+        return SendResult(
+            status="submitted_unconfirmed", submission_id="submission-1", warning="Do not resend."
+        )
+
+    def confirm_submission(self, result: SendResult, timeout_seconds: int) -> SendResult:
+        return result.model_copy(
+            update={"id": "sent-copy-1", "status": "sent_confirmed", "warning": None}
+        )
 
     def add_attachment(self, request: AddAttachmentRequest) -> ActionResult:
         return ActionResult(id=request.email_id, status="updated", updated_fields=["attachments"])

@@ -55,7 +55,9 @@ class ToolGateway:
     write-vs-read races -- exclusive writes make that audit unnecessary. A
     writer cannot be starved: readers pass through the writer lock as a
     turnstile first, so once a writer is waiting, later reads line up behind it
-    instead of overtaking it at the semaphore.
+    instead of overtaking it at the semaphore. A mutating tool's read-only
+    follow-up (ToolSpec.followup) is a separate call, admitted and scheduled as a
+    read.
 
     *Workers are never abandoned, and there is no per-call timeout.* Those are
     the same decision. Cancelling the wait on a worker does not stop it -- the
@@ -189,12 +191,19 @@ class ToolSpec:
     #: what clients see as readOnlyHint and may auto-approve on, so it must stay
     #: honest; this flag only lets the gateway run the tool alongside reads.
     mailbox_read_only: bool = False
+    #: Read-only second phase of a mutating tool: gets the client, the call's
+    #: arguments and the first phase's payload, and returns the final payload.
+    #: It runs after the mutation, outside its exclusive section, so a slow check
+    #: (send_draft polling Sent Items) does not hold every other call back. If it
+    #: fails or is refused, the first phase's payload stands.
+    followup: Callable[[ExchangeClient, dict[str, Any], Any], Any] | None = None
 
 
 def bind_mcp_tool(
     registry_call: Callable[[str, dict[str, Any]], tuple[Any, bool]],
     spec: ToolSpec,
     gateway: ToolGateway | None = None,
+    registry_followup: Callable[[str, dict[str, Any], Any], tuple[Any, bool]] | None = None,
 ) -> Callable[..., Any]:
     """Build a FastMCP tool function with a schema derived from ``spec``.
 
@@ -202,18 +211,29 @@ def bind_mcp_tool(
     the blocking body on the event loop thread.
     """
 
+    async def run(call: Callable[[], tuple[Any, bool]], *, read_only: bool) -> tuple[Any, bool]:
+        if gateway is None:
+            return call()
+        return await gateway.run(spec.name, call, read_only=read_only)
+
     async def execute(**arguments: Any) -> CallToolResult:
         # FastMCP expands every optional argument, including omitted PATCH fields.
         # Preserve omission until the request model applies its own defaults.
         arguments = {key: value for key, value in arguments.items() if value is not MISSING}
-        if gateway is None:
-            payload, is_error = registry_call(spec.name, arguments)
-        else:
-            payload, is_error = await gateway.run(
-                spec.name,
-                lambda: registry_call(spec.name, arguments),
-                read_only=spec.read_only or spec.mailbox_read_only,
+        payload, is_error = await run(
+            lambda: registry_call(spec.name, arguments),
+            read_only=spec.read_only or spec.mailbox_read_only,
+        )
+        if spec.followup is not None and registry_followup is not None and not is_error:
+            first = payload
+            # A separate gateway call, admitted and scheduled as a read.
+            payload, is_error = await run(
+                lambda: registry_followup(spec.name, arguments, first), read_only=True
             )
+            if is_error:
+                # The mutation already happened; a failed or refused follow-up must
+                # not turn it into an error the client would retry.
+                payload, is_error = first, False
         structured = payload if isinstance(payload, dict) else {"result": payload}
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
@@ -273,7 +293,7 @@ def register_mcp_tools(
     from mcp.types import ToolAnnotations
 
     for spec in tool_specs:
-        tool_fn = bind_mcp_tool(registry.call, spec, gateway)
+        tool_fn = bind_mcp_tool(registry.call, spec, gateway, registry.call_followup)
         annotations = ToolAnnotations(
             readOnlyHint=spec.read_only,
             destructiveHint=spec.destructive,

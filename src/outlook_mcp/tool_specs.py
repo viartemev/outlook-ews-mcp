@@ -25,6 +25,7 @@ from .tools.contacts import (
 from .tools.email import (
     add_attachment,
     categorize_emails,
+    confirm_sent_draft,
     copy_emails,
     create_draft,
     create_folder,
@@ -328,6 +329,7 @@ TOOL_SPECS: list[ToolSpec] = [
         request_model=models.SendDraftRequest,
         response_model=models.SendResult,
         destructive=True,
+        followup=confirm_sent_draft,
     ),
     ToolSpec(
         "add_attachment",

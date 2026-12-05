@@ -29,7 +29,9 @@ from ..models import (
     SearchEmailsRequest,
     SendDraftRequest,
     SendEmailRequest,
+    SendResult,
     UpdateDraftRequest,
+    dump_model,
 )
 from .common import tool_handler
 
@@ -83,6 +85,18 @@ update_draft = tool_handler(
     "update_draft", UpdateDraftRequest, before=_validate_outgoing_attachments_if_set
 )
 send_draft = tool_handler("send_draft", SendDraftRequest)
+
+
+def confirm_sent_draft(client: ExchangeClient, arguments: dict[str, Any], sent: Any) -> Any:
+    """send_draft's follow-up: the Sent Items check, run outside the send's lock."""
+    request = SendDraftRequest.model_validate(arguments)
+    return dump_model(
+        client.confirm_submission(
+            SendResult.model_validate(sent), request.confirmation_timeout_seconds
+        )
+    )
+
+
 get_attachment = tool_handler(
     "get_attachment", GetAttachmentRequest, before=_validate_attachment_destination
 )

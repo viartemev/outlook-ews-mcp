@@ -167,6 +167,9 @@ class UnconfiguredExchangeBackend:
     def send_draft(self, request: SendDraftRequest) -> SendResult:
         self._raise()
 
+    def confirm_submission(self, result: SendResult, timeout_seconds: int) -> SendResult:
+        self._raise()
+
     def add_attachment(self, request: AddAttachmentRequest) -> ActionResult:
         self._raise()
 
