@@ -83,10 +83,10 @@ def test_configured_sessions_carry_the_hook_and_others_do_not(settings) -> None:
         untouched.close()
 
 
-def test_the_tool_log_line_reports_ews_counters(settings, client, caplog) -> None:
+def test_the_tool_log_line_reports_ews_counters(settings, fake_backend, caplog) -> None:
     """duration_ms alone cannot say whether a slow call spent its time on the
     wire or in this codebase; the gap between it and ews_ms can."""
-    registry = build_registry(settings=settings, client=client)
+    registry = build_registry(settings=settings, backend=fake_backend)
 
     with caplog.at_level("INFO", logger="outlook_mcp"):
         registry.call("ping_exchange", {})

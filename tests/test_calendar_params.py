@@ -20,7 +20,6 @@ from outlook_mcp.models import (
     RecurrencePattern,
     WorkHours,
 )
-from outlook_mcp.server import build_registry
 
 
 class FakeCalendarItem:
@@ -207,9 +206,8 @@ def test_availability_counts_recurring_meetings_as_busy(settings) -> None:
 
 
 @pytest.mark.parametrize("field", ["include_recurring", "limit"])
-def test_availability_tool_rejects_listing_options(client, settings, field) -> None:
+def test_availability_tool_rejects_listing_options(registry, field) -> None:
     # Either option let a caller compute availability from a partial event set.
-    registry = build_registry(settings=settings, client=client)
     window = {"start": "2026-04-13T00:00:00+00:00", "end": "2026-04-14T00:00:00+00:00"}
 
     payload, is_error = registry.call(

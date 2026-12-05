@@ -11,11 +11,12 @@
 MCP server exposing on-prem Exchange (EWS) to LLM clients. Source lives under `src/outlook_mcp/`:
 - `config.py` — `Settings` (pydantic-settings, reads `.env`, `EXCHANGE_*` / `MCP_*` env vars)
 - `auth.py` — NTLM/Basic credential wiring for `exchangelib`
-- `exchange_client/` — the Exchange abstraction, split by domain: `base.py` (session/TLS setup), `backend.py` (`EWSExchangeBackend`, `build_default_backend`), `email.py`, `calendar.py`, `contacts.py`, `protocol.py` (`ExchangeBackend` interface), `unconfigured.py` (fallback when no credentials), `facade.py` (`ExchangeClient`, the single entry point everything else uses)
+- `exchange_client/` — the Exchange abstraction, split by domain: `base.py` (session/TLS setup, error mapping), `backend.py` (`EWSExchangeBackend`, `build_default_backend`), `email.py`, `calendar.py`, `contacts.py`, `mailbox.py`, `protocol.py` (`ExchangeBackend`: one method per MCP tool, named after it)
 - `models.py` — pydantic request/response models for every MCP tool
 - `errors.py` — `APIError` and subclasses (`ExchangeUnavailableError`, `AuthFailedError`, ...); `.to_dict()` feeds MCP `isError=true` responses
-- `tools/` — MCP tool definitions by domain (`email.py`, `calendar.py`, `contacts.py`, `system.py`), registered via `mcp_tools.py`
-- `server.py` — `FastMCP` app entrypoint (`stdio`, or `streamable-http`/`sse` served via uvicorn behind `BearerTokenMiddleware`)
+- `tool_specs.py` — `TOOL_SPECS`, one `ToolSpec` per MCP tool: name, description, request/response model, annotations
+- `mcp_tools.py` — `ToolSpec`, `ToolGateway` (queueing, read/write scheduling) and FastMCP binding
+- `server.py` — `ToolRegistry` (validates arguments, calls the backend method named after the tool, retries read-only tools while Exchange is busy, maps errors) and the `FastMCP` app entrypoint (`stdio`, or `streamable-http`/`sse` served via uvicorn behind `BearerTokenMiddleware`)
 - `smoke.py` — privacy-safe manual smoke check against a real mailbox (`OUTLOOK_MCP_SMOKE_INCLUDE_DATA=true` to see real data)
 
 Package/CLI/repo are all `outlook-ews-mcp` now — `outlook-mcp` was already taken on PyPI, so the PyPI distribution, the two console scripts, and the GitHub repo itself were renamed to match. The Python import path stays `outlook_mcp` (unrenamed, and not worth churning across every file).
@@ -30,6 +31,7 @@ Package/CLI/repo are all `outlook-ews-mcp` now — `outlook-mcp` was already tak
 - All of the above run in CI: GitHub Actions (`.github/workflows/ci.yml`) and GitLab CI (`.gitlab-ci.yml`, additionally builds the package, runs `pip-audit`, and publishes a Docker image on `main`/tags).
 
 ## Conventions
-- Errors from `exchange_client/` should surface as `APIError` subclasses so `errors.py` can map them to structured MCP error payloads — don't let raw `exchangelib` exceptions escape to `tools/`.
-- Keep `ExchangeClient` (`exchange_client/facade.py`) as the only thing `tools/*.py` talks to; domain modules (`email.py`, `calendar.py`, `contacts.py`) stay internal to `exchange_client/`.
+- Errors from `exchange_client/` should surface as `APIError` subclasses so `errors.py` can map them to structured MCP error payloads — don't let raw `exchangelib` exceptions escape the backend.
+- `ToolRegistry` talks to the backend only through the `ExchangeBackend` protocol; domain modules (`email.py`, `calendar.py`, `contacts.py`, `mailbox.py`) stay internal to `exchange_client/`.
+- Adding a tool: request/response models in `models.py` -> a method named after the tool on `ExchangeBackend` (`protocol.py`) -> its implementation in the domain mixin -> a `ToolSpec` in `tool_specs.py` (`read_only=True` only if it never changes the mailbox or local disk: those are retried and run in parallel) -> the same method on `FakeExchangeBackend` in `tests/conftest.py`. `tests/test_registry.py` fails if a spec has no matching protocol method or request type.
 - New Settings fields go in `config.py` with an `EXCHANGE_*`/`MCP_*` alias and must be documented in `README.md`'s env var table and `.env.example`.

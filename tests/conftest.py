@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from outlook_mcp.config import Settings
-from outlook_mcp.exchange_client import ExchangeClient
 from outlook_mcp.models import (
     ActionResult,
     AddAttachmentRequest,
@@ -75,10 +74,11 @@ from outlook_mcp.models import (
     UpdateEventRequest,
     UpdateInboxRuleRequest,
 )
+from outlook_mcp.server import ToolRegistry
 
 
 class FakeExchangeBackend:
-    def ping(self) -> PingResult:
+    def ping_exchange(self) -> PingResult:
         return PingResult(
             status="ok",
             server="https://mail.example.com/EWS/Exchange.asmx",
@@ -420,5 +420,10 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def client(settings: Settings) -> ExchangeClient:
-    return ExchangeClient(settings=settings, backend=FakeExchangeBackend())
+def fake_backend() -> FakeExchangeBackend:
+    return FakeExchangeBackend()
+
+
+@pytest.fixture
+def registry(settings: Settings, fake_backend: FakeExchangeBackend) -> ToolRegistry:
+    return ToolRegistry(fake_backend, settings)

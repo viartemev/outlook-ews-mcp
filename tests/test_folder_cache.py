@@ -109,12 +109,12 @@ def server() -> _Server:
 
 def test_ping_reaches_exchange_on_every_call(settings, server) -> None:
     backend = _backend(settings, server)
-    assert backend.ping().status == "ok"
+    assert backend.ping_exchange().status == "ok"
 
     server.down = True
 
     with pytest.raises(APIError) as excinfo:
-        backend.ping()
+        backend.ping_exchange()
     assert excinfo.value.code == "exchange_unavailable"
 
 
