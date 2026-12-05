@@ -380,6 +380,9 @@ def test_list_calendars_maps_error_raised_while_walking_folders(settings) -> Non
     backend = EWSExchangeBackend(settings)
 
     class PoisonRoot:
+        def clear_cache(self):
+            pass
+
         def walk(self):
             raise UnauthorizedError("access denied")
 

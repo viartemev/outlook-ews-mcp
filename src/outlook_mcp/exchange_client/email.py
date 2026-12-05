@@ -801,6 +801,9 @@ class EmailOperationsMixin(BaseEWSBackend):
         searchable: Folder | FolderCollection
         with self._ews_errors():
             if request.folder.casefold() in {"all", "*"}:
+                # walk() reads the folder tree exchangelib cached when it was first
+                # loaded; reload it so folders created in Outlook since are searched.
+                self.account.root.clear_cache()
                 folders = [
                     folder
                     for folder in self.account.root.walk()
@@ -1184,13 +1187,18 @@ class EmailOperationsMixin(BaseEWSBackend):
         return [CategoryUsage(name=labels[key], count=count) for key, count in counts.most_common()]
 
     def list_folders(self, request: ListFoldersRequest) -> list[FolderInfo]:
+        # exchangelib serves the folder tree, unread/total counts included, from a
+        # cache loaded once per Account; a listing is asked for the current state.
+        with self._ews_errors():
+            self.account.root.clear_cache()
         folder = self._resolve_folder(request.parent)
         with self._ews_errors():
-            return (
-                [self._to_folder_info(child, request.depth - 1) for child in folder.children]
-                if request.depth != 0
-                else [self._to_folder_info(folder, 0)]
-            )
+            if request.depth == 0:
+                # Well-known folders (account.inbox & co.) are cached on the Account
+                # itself, outside the tree, so clearing the tree does not reach them.
+                folder.refresh()
+                return [self._to_folder_info(folder, 0)]
+            return [self._to_folder_info(child, request.depth - 1) for child in folder.children]
 
     def create_folder(self, request: CreateFolderRequest) -> ActionResult:
         parent = self._resolve_folder(request.parent)

@@ -3,11 +3,12 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -381,14 +382,29 @@ class BaseEWSBackend:
             except Exception as exc:
                 raise self._map_exception(exc) from exc
 
-        by_id = self._get_folder_by_id(value)
-        if by_id is not None:
-            return by_id
-
         parts = [segment for segment in value.strip("/").split("/") if segment]
         if not parts:
             return account.root
 
+        # exchangelib keeps the folder tree in memory for the Account's lifetime and
+        # only updates it for changes made through this process. Matching the path
+        # against that cache costs nothing once it is loaded, so it goes first and a
+        # plain name never pays for a GetFolder-by-id that cannot match. Only when
+        # neither matches is the cache dropped and the path tried once more, which is
+        # what makes folders created or renamed in Outlook since then resolvable.
+        found = self._find_folder_by_path(account, parts)
+        if found is not None:
+            return found
+        by_id = self._get_folder_by_id(value)
+        if by_id is not None:
+            return by_id
+        account.root.clear_cache()
+        found = self._find_folder_by_path(account, parts)
+        if found is not None:
+            return found
+        raise NotFoundError(value)
+
+    def _find_folder_by_path(self, account: Account, parts: list[str]) -> Folder | None:
         # A name or path may start at a well-known folder ("Inbox/Projects") or at
         # the mailbox top level ("Projects"). Neither lives under account.root,
         # whose children are Top of Information Store plus dozens of hidden system
@@ -411,7 +427,7 @@ class BaseEWSBackend:
             found = self._walk_child_folders(start, remainder)
             if found is not None:
                 return found
-        raise NotFoundError(value)
+        return None
 
     def _builtin_folder(self, account: Account, name: str) -> Folder:
         with self._ews_errors():
@@ -712,13 +728,15 @@ class BaseEWSBackend:
         return BulkResult(succeeded=succeeded, failed=failed)
 
     def ping(self) -> PingResult:
-        started = datetime.now(UTC)
         account = self.account
         with self._ews_errors():
             inbox = account.inbox
-            count = inbox.total_count
-            del count
-        latency_ms = round((datetime.now(UTC) - started).total_seconds() * 1000)
+            # Account caches the Inbox folder object for its whole lifetime, so
+            # reading its counts answers from memory after the first call. refresh()
+            # is a real GetFolder -- the round trip a connectivity check is for.
+            started = time.monotonic()
+            inbox.refresh()
+            latency_ms = round((time.monotonic() - started) * 1000)
         parsed = urlparse(self.settings.exchange_server)
         version = getattr(getattr(account.protocol, "version", None), "api_version", None)
         return PingResult(
