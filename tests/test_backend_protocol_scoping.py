@@ -67,28 +67,11 @@ def test_two_backends_keep_their_own_ssl_verification_and_timeout() -> None:
     assert non_verifying_protocol.TIMEOUT == 5
 
 
-def test_timezone_fallback_follows_the_most_recently_active_backend() -> None:
-    """EWSTimeZone.from_ms_id is patched once, process-wide, since exchangelib gives it no way
-    to know which account triggered the parse. The fallback timezone must still track whichever
-    backend's `.account` was most recently accessed, not whichever backend was built first."""
-    moscow_backend = EWSExchangeBackend(
-        _settings(
-            EXCHANGE_SERVER="https://mail1.example.com/EWS/Exchange.asmx",
-            EXCHANGE_TIMEZONE_FALLBACK="Europe/Moscow",
-        )
-    )
-    new_york_backend = EWSExchangeBackend(
-        _settings(
-            EXCHANGE_SERVER="https://mail2.example.com/EWS/Exchange.asmx",
-            EXCHANGE_USERNAME="other-user@example.com",
-            EXCHANGE_TIMEZONE_FALLBACK="America/New_York",
-        )
-    )
+def test_an_unknown_guid_timezone_maps_to_the_configured_fallback() -> None:
+    """Exchange sometimes reports a timezone as a GUID exchangelib cannot resolve;
+    parsing must fall back to EXCHANGE_TIMEZONE_FALLBACK instead of failing."""
+    EWSExchangeBackend(_settings(EXCHANGE_TIMEZONE_FALLBACK="America/New_York"))
 
-    _ = moscow_backend.account
-    assert EWSTimeZone.from_ms_id(_UNKNOWN_TIMEZONE_GUID).key == "Europe/Moscow"
-
-    _ = new_york_backend.account
     assert EWSTimeZone.from_ms_id(_UNKNOWN_TIMEZONE_GUID).key == "America/New_York"
 
 
@@ -177,25 +160,11 @@ def test_reconfiguring_the_same_protocol_does_not_duplicate_response_hooks() -> 
     assert session.hooks["response"].count(_ews_response_hook) == 1
 
 
-def test_shared_protocol_rejects_conflicting_runtime_settings() -> None:
-    first = EWSExchangeBackend(_settings(EXCHANGE_TIMEOUT=30))
-    _ = first.account
-    second = EWSExchangeBackend(_settings(EXCHANGE_TIMEOUT=5))
-
-    with pytest.raises(APIError, match="conflicting settings"):
-        _ = second.account
-
-
 def test_delegate_account_cache_is_bounded_and_case_insensitive(monkeypatch) -> None:
     import outlook_mcp.exchange_client.base as base_module
 
     backend = EWSExchangeBackend(_settings())
-    configured = (
-        backend.settings.exchange_timeout,
-        backend.settings.exchange_tls_verify,
-        backend.settings.mcp_max_concurrency + 1,
-    )
-    protocol = SimpleNamespace(config=object(), _outlook_mcp_config=configured)
+    protocol = SimpleNamespace(config=object(), _outlook_mcp_configured=True)
     backend._account = SimpleNamespace(protocol=protocol)
     created: list[object] = []
 

@@ -6,7 +6,6 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -97,25 +96,32 @@ def _ews_response_hook(response: Any, **kwargs: Any) -> None:
     )
 
 
-_TIMEZONE_FALLBACK_PATCHED = False
-#: Guards _TIMEZONE_FALLBACK_PATCHED: the patch itself is idempotent, but without a
-#: lock, concurrent first calls (ToolGateway runs tool bodies in a thread pool once
-#: MCP_MAX_CONCURRENCY > 1) can both observe it unset and both proceed to patch --
-#: harmless here, but the same check-then-act shape as the account lock below, so
-#: it gets the same treatment rather than relying on the patch being a no-op twice.
-_TIMEZONE_FALLBACK_LOCK = threading.Lock()
-_PROTOCOL_CONFIG_LOCK = threading.Lock()
 _GUID_TIMEZONE_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
-# EWSTimeZone.from_ms_id is a bare classmethod with no reference back to the account/backend
-# that triggered the parse, so the per-instance fallback timezone can't be passed as an argument.
-# Track it here instead: whichever backend's `.account` was most recently touched (on this thread/
-# async task) is the one whose fallback applies, since EWS response parsing always happens
-# synchronously underneath that access.
-_active_timezone_fallback: ContextVar[str | None] = ContextVar(
-    "_active_timezone_fallback", default=None
-)
+#: EXCHANGE_TIMEZONE_FALLBACK, set by BaseEWSBackend.__init__. None until a backend
+#: exists, which leaves from_ms_id behaving exactly like exchangelib's own.
+_timezone_fallback: str | None = None
+_original_from_ms_id = EWSTimeZone.from_ms_id.__func__
+
+
+def _from_ms_id_with_fallback(cls: type[EWSTimeZone], ms_id: Any) -> EWSTimeZone:
+    """EWSTimeZone.from_ms_id that maps an unresolvable GUID timezone id to the fallback.
+
+    from_ms_id is a bare classmethod with no reference back to the account whose
+    response is being parsed, so the fallback cannot be passed in; it comes from
+    the module-level setting instead (one backend, one Settings per process).
+    """
+    try:
+        return _original_from_ms_id(cls, ms_id)
+    except UnknownTimeZone:
+        if _timezone_fallback and isinstance(ms_id, str) and _GUID_TIMEZONE_RE.match(ms_id):
+            logger.info("Mapping unknown Exchange timezone id to configured fallback")
+            return cls(_timezone_fallback)
+        raise
+
+
+EWSTimeZone.from_ms_id = classmethod(_from_ms_id_with_fallback)
 
 #: Folder names callers may use for well-known folders -> the Account attribute
 #: that resolves them. Looked up one at a time: each attribute is its own
@@ -139,6 +145,8 @@ class BaseEWSBackend:
     """Shared account/auth/error-mapping infra used by every domain mixin."""
 
     def __init__(self, settings: Settings) -> None:
+        global _timezone_fallback
+        _timezone_fallback = settings.exchange_timezone_fallback
         self.settings = settings
         self._account: Account | None = None
         #: Guards the check-then-act below. ToolGateway runs tool bodies in a thread
@@ -156,12 +164,10 @@ class BaseEWSBackend:
             with self._account_lock:
                 if self._account is None:
                     self._account = self._build_account()
-        _active_timezone_fallback.set(self.settings.exchange_timezone_fallback)
         return self._account
 
     def _build_account(self) -> Account:
         auth = build_auth_context(self.settings)
-        self._configure_timezone_fallback()
         # Always FailFast: exchangelib's own FaultTolerance retries a request until a
         # single backoff step exceeds max_wait, not until total elapsed time does, so
         # a server that keeps answering "busy, retry in N seconds" (N under max_wait)
@@ -210,7 +216,6 @@ class BaseEWSBackend:
             cached = self._other_accounts.get(key)
             if cached is not None:
                 self._other_accounts.move_to_end(key)
-                _active_timezone_fallback.set(self.settings.exchange_timezone_fallback)
                 return cached
 
             primary = self.account
@@ -270,93 +275,44 @@ class BaseEWSBackend:
         return endpoint
 
     def _configure_protocol(self, protocol: BaseProtocol) -> None:
-        """Configure a cached protocol exactly once and reject conflicting settings.
+        """Apply timeout, TLS verification and the telemetry hook to a protocol, once.
 
-        These used to be set as mutations on the shared `BaseProtocol` class, which meant the
-        first backend built in a process silently decided the behavior for every later one.
-        exchangelib caches Protocol by endpoint and credentials, so delegate Accounts
-        share it. Re-wrapping raw_session would duplicate hooks; silently applying a
-        second backend's settings would make behavior depend on construction order.
+        Set on the protocol instance, not the shared BaseProtocol class. exchangelib
+        caches Protocol by endpoint and credentials, so the delegate Accounts from
+        _account_for share the primary's protocol and come through here again:
+        re-wrapping raw_session would stack a second hook on every new session.
+        Callers hold the backend's account locks, and the primary account is always
+        built (and its protocol configured) before any delegate, so the marker check
+        needs no lock of its own.
         """
-        desired = (
-            self.settings.exchange_timeout,
-            self.settings.exchange_tls_verify,
-            self.settings.mcp_max_concurrency + 1,
-        )
-        with _PROTOCOL_CONFIG_LOCK:
-            configured = getattr(protocol, "_outlook_mcp_config", None)
-            if configured is not None:
-                if configured != desired:
-                    raise APIError(
-                        "validation_error",
-                        "conflicting settings for a shared Exchange protocol",
-                        details=[
-                            {
-                                "field": "EXCHANGE_TIMEOUT/EXCHANGE_VERIFY_SSL/"
-                                "EXCHANGE_CA_BUNDLE/MCP_MAX_CONCURRENCY",
-                                "reason": "the same endpoint and credentials are already "
-                                "active with different settings",
-                            }
-                        ],
-                    )
-                return
+        if getattr(protocol, "_outlook_mcp_configured", False):
+            return
 
-            protocol.TIMEOUT = self.settings.exchange_timeout
-            if hasattr(protocol, "_session_pool_lock"):
-                protocol.max_connections = self.settings.mcp_max_concurrency + 1
+        protocol.TIMEOUT = self.settings.exchange_timeout
+        verify_ssl = self.settings.exchange_tls_verify
+        original_raw_session = protocol.raw_session
 
-            verify_ssl = self.settings.exchange_tls_verify
-            original_raw_session = protocol.raw_session
+        def raw_session_with_verify(
+            prefix, oauth2_client=None, oauth2_session_params=None, oauth2_token_endpoint=None
+        ):
+            session = original_raw_session(
+                prefix,
+                oauth2_client=oauth2_client,
+                oauth2_session_params=oauth2_session_params,
+                oauth2_token_endpoint=oauth2_token_endpoint,
+            )
+            session.verify = verify_ssl
+            # Every session the pool ever creates -- including renewals and
+            # credential refreshes -- passes through raw_session, so this one
+            # hook covers the protocol's whole lifetime.
+            session.hooks["response"].append(_ews_response_hook)
+            return session
 
-            def raw_session_with_verify(
-                prefix, oauth2_client=None, oauth2_session_params=None, oauth2_token_endpoint=None
-            ):
-                session = original_raw_session(
-                    prefix,
-                    oauth2_client=oauth2_client,
-                    oauth2_session_params=oauth2_session_params,
-                    oauth2_token_endpoint=oauth2_token_endpoint,
-                )
-                session.verify = verify_ssl
-                # Every session the pool ever creates -- including renewals and
-                # credential refreshes -- passes through raw_session, so this one
-                # hook covers the protocol's whole lifetime.
-                session.hooks["response"].append(_ews_response_hook)
-                return session
-
-            protocol.raw_session = raw_session_with_verify
-            protocol._outlook_mcp_config = desired
+        protocol.raw_session = raw_session_with_verify
+        protocol._outlook_mcp_configured = True
 
         if not verify_ssl:
             logger.warning("SSL certificate verification is disabled for Exchange connections")
-
-    def _configure_timezone_fallback(self) -> None:
-        global _TIMEZONE_FALLBACK_PATCHED
-        if _TIMEZONE_FALLBACK_PATCHED:
-            return
-
-        with _TIMEZONE_FALLBACK_LOCK:
-            if _TIMEZONE_FALLBACK_PATCHED:
-                return
-
-            original = EWSTimeZone.from_ms_id.__func__
-
-            def from_ms_id_with_fallback(cls, ms_id):
-                try:
-                    return original(cls, ms_id)
-                except UnknownTimeZone:
-                    fallback_timezone = _active_timezone_fallback.get()
-                    if (
-                        fallback_timezone
-                        and isinstance(ms_id, str)
-                        and _GUID_TIMEZONE_RE.match(ms_id)
-                    ):
-                        logger.info("Mapping unknown Exchange timezone id to configured fallback")
-                        return cls(fallback_timezone)
-                    raise
-
-            EWSTimeZone.from_ms_id = classmethod(from_ms_id_with_fallback)
-            _TIMEZONE_FALLBACK_PATCHED = True
 
     def _resolve_folder(self, value: str | None) -> Folder:
         account = self.account
