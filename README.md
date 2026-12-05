@@ -152,7 +152,7 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | `get_event` | Get a calendar event by id; pass `mailbox` for a colleague's calendar | ✅ |
 | `create_event` | Create a calendar event | |
 | `update_event` | Update a calendar event | |
-| `find_free_slots` | Find open meeting time slots | ✅ |
+| `find_free_slots` | Find non-overlapping meeting slots (free/busy checked in cells of up to 15 minutes); attendees without free/busy data are listed in `unknown_attendees` instead of blocking every slot | ✅ |
 | `delete_events` | Delete one or more event IDs, with per-item results | |
 | `respond_to_invites` | Respond to one or more invite IDs, with per-item results | |
 | `get_my_availability` | Get free/busy slots; pass `mailbox` for a colleague's calendar | ✅ |
