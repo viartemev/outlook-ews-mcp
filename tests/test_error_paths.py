@@ -244,8 +244,7 @@ def test_map_exception_reports_non_exchange_failures_as_internal(settings, exc) 
 
 def test_ping_maps_an_inbox_failure(settings) -> None:
     class BadInbox:
-        @property
-        def total_count(self):
+        def refresh(self):
             raise UnauthorizedError("bad creds")
 
     backend = _backend(settings, inbox=BadInbox(), protocol=SimpleNamespace(version=None))
@@ -259,7 +258,7 @@ def test_ping_maps_an_inbox_failure(settings) -> None:
 def test_ping_and_mailbox_info_succeed_on_a_healthy_account(settings) -> None:
     backend = _backend(
         settings,
-        inbox=SimpleNamespace(total_count=5),
+        inbox=SimpleNamespace(refresh=lambda: None),
         protocol=SimpleNamespace(version=SimpleNamespace(api_version="Exchange2016")),
         primary_smtp_address="user@example.com",
         fullname="User Example",
@@ -455,7 +454,7 @@ def test_list_calendars_reports_the_default_calendar(settings) -> None:
     calendar = SimpleNamespace(
         id="cal-1", name="Календарь", folder_class="IPF.Appointment", children=[]
     )
-    root = SimpleNamespace(walk=lambda: iter([calendar]))
+    root = SimpleNamespace(walk=lambda: iter([calendar]), clear_cache=lambda: None)
     backend = _backend(
         settings, calendar=calendar, root=root, primary_smtp_address="user@example.com"
     )

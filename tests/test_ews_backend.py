@@ -855,12 +855,13 @@ def test_resolve_folder_by_id_containing_slash_is_not_treated_as_path(
             yield resolved_folder
 
     class PoisonRoot:
+        children: list = []
+
         def walk(self):
             raise AssertionError("must not walk the full folder tree to resolve by id")
 
-        @property
-        def children(self):
-            raise AssertionError("must not fall back to path traversal when id lookup succeeds")
+        def clear_cache(self):
+            raise AssertionError("must not reload the folder tree when the id resolves")
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", FakeFolderCollection)
     backend._account = _fake_account_for_folder_resolution(PoisonRoot())
@@ -975,7 +976,7 @@ def test_resolve_folder_survives_a_mailbox_without_tois(settings, monkeypatch) -
 def test_resolve_folder_raises_not_found_for_an_unknown_path(settings, monkeypatch) -> None:
     backend = EWSExchangeBackend(settings)
     tois = SimpleNamespace(name="Top of Information Store", children=[])
-    root = SimpleNamespace(name="root", children=[tois], tois=tois)
+    root = SimpleNamespace(name="root", children=[tois], tois=tois, clear_cache=lambda: None)
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", _EmptyIdLookup)
     backend._account = _fake_account_for_folder_resolution(root)
@@ -1001,9 +1002,10 @@ def test_resolve_folder_by_id_propagates_auth_failure_instead_of_swallowing_it(
             raise UnauthorizedError("access denied")
 
     class PoisonRoot:
-        @property
-        def children(self):
-            raise AssertionError("must not fall back to path traversal on a real auth failure")
+        children: list = []
+
+        def clear_cache(self):
+            raise AssertionError("must not retry the path lookup after a real auth failure")
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", FakeFolderCollection)
     backend._account = _fake_account_for_folder_resolution(PoisonRoot())
@@ -1804,6 +1806,9 @@ def test_search_emails_all_scope_uses_only_mail_folders(settings, monkeypatch, s
     captured: dict = {}
 
     class FakeRoot:
+        def clear_cache(self):
+            pass
+
         def walk(self):
             return [mail_folder, other_folder]
 
@@ -1838,6 +1843,9 @@ def test_search_emails_maps_error_raised_while_walking_folders(settings) -> None
     backend = EWSExchangeBackend(settings)
 
     class PoisonRoot:
+        def clear_cache(self):
+            pass
+
         def walk(self):
             raise UnauthorizedError("access denied")
 
@@ -1856,6 +1864,9 @@ def test_list_folders_maps_error_raised_while_walking_children(settings) -> None
     backend = EWSExchangeBackend(settings)
 
     class PoisonChildren:
+        def clear_cache(self):
+            pass
+
         @property
         def children(self):
             raise UnauthorizedError("access denied")
