@@ -49,6 +49,23 @@ def _server_address(value: Any) -> Any:
 #: rejected before it reaches Exchange, not after.
 ServerAddress = Annotated[str, BeforeValidator(_server_address), Field(min_length=1)]
 
+# Request field descriptions are published in each tool's input schema: they are
+# what the calling model reads. These recur across tools, so they live once here.
+_FOLDER = (
+    "Well-known name (inbox, sent, drafts, deleted, junk, archive), path like "
+    "'Inbox/Projects', or folder id."
+)
+_EMAIL_IDS = "Ids as returned by search_emails, get_emails or get_thread."
+_LOCAL_TIME = "ISO 8601; no offset = mailbox timezone."
+_CALENDAR_ID = "Calendar id from list_calendars; default: main calendar."
+_MAILBOX = (
+    "Another mailbox's SMTP address: use its default calendar (needs server-side access). "
+    "Not with calendar_id."
+)
+_ATTACHMENTS = "Local paths under EXCHANGE_ATTACHMENT_ROOT; relative ones resolve against it."
+_HARD_DELETE = "Delete permanently instead of moving to Deleted Items."
+_SIGNATURE = "Append the server-configured signature."
+
 
 class ExchangeModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
@@ -157,11 +174,21 @@ class CalendarEvent(ExchangeModel):
 
 
 class RecurrencePattern(ExchangeModel):
-    type: Literal["daily", "weekly", "monthly", "yearly"]
-    interval: int = Field(ge=1, default=1)
-    end_date: date | None = None
-    occurrences: int | None = Field(default=None, ge=1)
-    days_of_week: list[WeekdayName] | None = None
+    type: Literal["daily", "weekly", "monthly", "yearly"] = Field(
+        description="monthly repeats on start's day of month, yearly on start's date."
+    )
+    interval: int = Field(
+        ge=1, default=1, description="Repeat every N days/weeks/months; must be 1 for yearly."
+    )
+    end_date: date | None = Field(
+        default=None, description="Last date of the series. Omit with occurrences for no end."
+    )
+    occurrences: int | None = Field(
+        default=None, ge=1, description="Number of occurrences; alternative to end_date."
+    )
+    days_of_week: list[WeekdayName] | None = Field(
+        default=None, description="weekly only. Default: start's weekday."
+    )
 
     @model_validator(mode="after")
     def _validate_combination(self) -> RecurrencePattern:
@@ -177,8 +204,10 @@ class RecurrencePattern(ExchangeModel):
 
 
 class GetEmailsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=50)
-    include_html: bool = False
+    ids: list[str] = Field(min_length=1, max_length=50, description=_EMAIL_IDS)
+    include_html: bool = Field(
+        default=False, description="Also return body_html; body_text is always returned."
+    )
     unique_body: bool = Field(
         default=False,
         description="Use the new content of each message, falling back to its full text.",
@@ -192,16 +221,27 @@ class GetEmailsRequest(ExchangeModel):
             "Text and HTML share a 100,000-character batch budget."
         ),
     )
-    include_headers: bool = False
+    include_headers: bool = Field(default=False, description="Also return internet headers.")
 
 
 class GetThreadRequest(ExchangeModel):
-    id: str | None = None
-    conversation_id: str | None = None
-    #: Sent is included by default: replies written from this mailbox live there,
-    #: and a thread missing our own half of it is not useful.
-    folders: list[str] = Field(default_factory=lambda: ["inbox", "sent"], min_length=1)
-    limit: int = Field(default=20, ge=1, le=100)
+    id: str | None = Field(
+        default=None, description="Any message in the thread. Give id or conversation_id."
+    )
+    conversation_id: str | None = Field(
+        default=None, description="conversation_id from a search_emails result."
+    )
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox", "sent"],
+        min_length=1,
+        description="Folders to collect messages from; sent holds your own replies. " + _FOLDER,
+    )
+    limit: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+        description="Most recent messages to return; older ones are dropped (truncated=true).",
+    )
 
     @model_validator(mode="after")
     def validate_selector(self) -> GetThreadRequest:
@@ -211,15 +251,22 @@ class GetThreadRequest(ExchangeModel):
 
 
 class Mention(ExchangeModel):
-    key: str = Field(pattern=r"^[A-Za-z0-9_-]+$", min_length=1)
-    email: EmailStr
-    display_name: str = Field(min_length=1)
+    key: str = Field(
+        pattern=r"^[A-Za-z0-9_-]+$",
+        min_length=1,
+        description="Referenced in body as {{mention:key}}.",
+    )
+    email: EmailStr = Field(description="Added to To unless already a recipient.")
+    display_name: str = Field(min_length=1, description="Shown as @display_name.")
 
 
 class MentionBody(ExchangeModel):
     body: str
     body_type: Literal["text", "html"] = "text"
-    mentions: list[Mention] = Field(default_factory=list)
+    mentions: list[Mention] = Field(
+        default_factory=list,
+        description="Outlook @-mentions; each needs its {{mention:key}} token in body.",
+    )
 
     @model_validator(mode="after")
     def validate_mentions(self) -> MentionBody:
@@ -235,34 +282,40 @@ class SendEmailRequest(MentionBody):
     cc: list[EmailStr] = Field(default_factory=list)
     bcc: list[EmailStr] = Field(default_factory=list)
     reply_to: EmailStr | None = None
-    attachments: list[Path] = Field(default_factory=list)
+    attachments: list[Path] = Field(default_factory=list, description=_ATTACHMENTS)
     importance: Literal["low", "normal", "high"] = "normal"
-    include_signature: bool = True
-    #: Send from a shared mailbox instead of the service account's own; the sent
-    #: copy lands in that mailbox's Sent Items. Needs "Send As" (or "Send on
-    #: Behalf") rights on the server side -- this only picks the sender.
-    from_mailbox: EmailStr | None = None
+    include_signature: bool = Field(default=True, description=_SIGNATURE)
+    from_mailbox: EmailStr | None = Field(
+        default=None,
+        description="Send from this shared mailbox instead of your own; its Sent Items keeps "
+        "the copy. Needs Send As rights granted on the server.",
+    )
+
+
+_REPLY_ALL = "Reply to the sender and all recipients instead of only the sender."
 
 
 class ReplyEmailRequest(MentionBody):
     id: str
-    reply_all: bool = False
+    reply_all: bool = Field(default=False, description=_REPLY_ALL)
     additional_to: list[EmailStr] = Field(default_factory=list)
     additional_cc: list[EmailStr] = Field(default_factory=list)
-    attachments: list[Path] = Field(default_factory=list)
-    include_signature: bool = True
+    attachments: list[Path] = Field(default_factory=list, description=_ATTACHMENTS)
+    include_signature: bool = Field(default=True, description=_SIGNATURE)
 
 
 class CreateReplyDraftRequest(ReplyEmailRequest):
-    reply_all: bool = True
+    reply_all: bool = Field(default=True, description=_REPLY_ALL)
 
 
 class ForwardEmailRequest(ExchangeModel):
     id: str
     to: list[EmailStr] = Field(min_length=1)
-    comment: str | None = None
-    attachments: list[Path] = Field(default_factory=list)
-    include_signature: bool = True
+    comment: str | None = Field(
+        default=None, description="Plain-text note placed above the forwarded message."
+    )
+    attachments: list[Path] = Field(default_factory=list, description=_ATTACHMENTS)
+    include_signature: bool = Field(default=True, description=_SIGNATURE)
 
 
 class InboxRuleConditions(ExchangeModel):
@@ -288,8 +341,7 @@ class InboxRuleConditions(ExchangeModel):
 
 
 class InboxRuleActions(ExchangeModel):
-    #: Folder name, path or id, resolved the same way move_emails resolves it.
-    move_to_folder: str | None = None
+    move_to_folder: str | None = Field(default=None, description=_FOLDER)
     assign_categories: list[str] = Field(default_factory=list)
     mark_as_read: bool | None = None
     delete: bool | None = None
@@ -326,15 +378,20 @@ class InboxRule(ExchangeModel):
     actions: InboxRuleActions = Field(default_factory=InboxRuleActions)
 
 
+_RULE_BLOB = (
+    "true deletes desktop Outlook's rule blob (can wipe rules made in Outlook); with "
+    "false, Exchange may refuse the change."
+)
+_RULE_ID = "Rule id from list_inbox_rules."
+
+
 class CreateInboxRuleRequest(ExchangeModel):
     display_name: str = Field(min_length=1)
-    priority: int = Field(default=1, ge=1)
+    priority: int = Field(default=1, ge=1, description="Evaluation order; 1 runs first.")
     is_enabled: bool = True
     conditions: CreateInboxRuleConditions
     actions: CreateInboxRuleActions
-    #: EWS documented behaviour: managing rules over EWS removes the client-side
-    #: rule blob that desktop Outlook keeps, which can wipe rules created there.
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_rule(self) -> CreateInboxRuleRequest:
@@ -346,13 +403,13 @@ class CreateInboxRuleRequest(ExchangeModel):
 
 
 class UpdateInboxRuleRequest(ExchangeModel):
-    id: str
+    id: str = Field(description=_RULE_ID)
     #: Only these two are updatable: a full update would have to round-trip the
     #: rule through this API's curated subset and silently drop any condition or
     #: action the subset does not model.
     is_enabled: bool | None = None
-    priority: int | None = Field(default=None, ge=1)
-    remove_outlook_rule_blob: bool = True
+    priority: int | None = Field(default=None, ge=1, description="Evaluation order; 1 runs first.")
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_update(self) -> UpdateInboxRuleRequest:
@@ -362,8 +419,8 @@ class UpdateInboxRuleRequest(ExchangeModel):
 
 
 class DeleteInboxRuleRequest(ExchangeModel):
-    id: str
-    remove_outlook_rule_blob: bool = True
+    id: str = Field(description=_RULE_ID)
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
 
 class DelegatePermissionLevels(ExchangeModel):
@@ -382,14 +439,22 @@ class DelegateInfo(ExchangeModel):
 
 
 class OutOfOfficeSettings(ExchangeModel):
-    state: Literal["disabled", "enabled", "scheduled"]
-    #: Who outside the organisation gets the external reply.
-    external_audience: Literal["none", "known", "all"] = "all"
+    state: Literal["disabled", "enabled", "scheduled"] = Field(
+        description="scheduled replies only between start and end."
+    )
+    external_audience: Literal["none", "known", "all"] = Field(
+        default="all",
+        description="Who outside the organisation gets external_reply; known means "
+        "senders in your contacts.",
+    )
     internal_reply: str | None = None
     external_reply: str | None = None
-    #: Only meaningful (and required) when state is "scheduled".
-    start: datetime | None = None
-    end: datetime | None = None
+    start: datetime | None = Field(
+        default=None, description="Required for state=scheduled. " + _LOCAL_TIME
+    )
+    end: datetime | None = Field(
+        default=None, description="Required for state=scheduled. " + _LOCAL_TIME
+    )
 
     @model_validator(mode="after")
     def validate_schedule(self) -> OutOfOfficeSettings:
@@ -402,24 +467,29 @@ class OutOfOfficeSettings(ExchangeModel):
 
 
 class AddAttachmentRequest(ExchangeModel):
-    email_id: str
-    #: Local file to attach; must live under EXCHANGE_ATTACHMENT_ROOT.
-    path: Path
+    email_id: str = Field(description="Message to attach to, usually a draft id.")
+    path: Path = Field(
+        description="Local file under EXCHANGE_ATTACHMENT_ROOT; a relative path is resolved "
+        "against it."
+    )
+
+
+_ATTACHMENT_ID = "Attachment id from the attachments list of get_emails."
 
 
 class DeleteAttachmentRequest(ExchangeModel):
     email_id: str
-    attachment_id: str
+    attachment_id: str = Field(description=_ATTACHMENT_ID)
 
 
 class BulkMoveEmailsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
-    folder: str = Field(min_length=1)
+    ids: list[str] = Field(min_length=1, max_length=500, description=_EMAIL_IDS)
+    folder: str = Field(min_length=1, description="Destination. " + _FOLDER)
 
 
 class BulkDeleteEmailsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
-    hard_delete: bool = False
+    ids: list[str] = Field(min_length=1, max_length=500, description=_EMAIL_IDS)
+    hard_delete: bool = Field(default=False, description=_HARD_DELETE)
 
 
 class BulkItemResult(ExchangeModel):
@@ -445,8 +515,15 @@ class BulkResult(ExchangeModel):
 
 
 class ListCategoriesRequest(ExchangeModel):
-    folders: list[str] = Field(default_factory=lambda: ["inbox"], min_length=1)
-    limit: int = Field(default=200, ge=1, le=1000)
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox"],
+        min_length=1,
+        description="Fallback when the mailbox has no master category list: folders whose "
+        "recent messages are counted.",
+    )
+    limit: int = Field(
+        default=200, ge=1, le=1000, description="Fallback only: recent messages per folder."
+    )
 
 
 class CategoryUsage(ExchangeModel):
@@ -458,23 +535,27 @@ class CategoryUsage(ExchangeModel):
 
 
 class ListFoldersRequest(ExchangeModel):
-    parent: str | None = None
-    depth: int = Field(default=2, ge=0, le=10)
+    parent: str | None = Field(
+        default=None, description="Start below this folder. Default: mailbox root. " + _FOLDER
+    )
+    depth: int = Field(
+        default=2, ge=0, le=10, description="Levels of subfolders; 0 returns parent itself."
+    )
 
 
 class CreateFolderRequest(ExchangeModel):
     name: str = Field(min_length=1)
-    parent: str | None = "inbox"
+    parent: str | None = Field(default="inbox", description=_FOLDER)
 
 
 class RenameFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
     name: str = Field(min_length=1)
 
 
 class DeleteFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
-    hard_delete: bool = False
+    folder: str = Field(min_length=1, description=_FOLDER)
+    hard_delete: bool = Field(default=False, description=_HARD_DELETE)
 
 
 class DraftEmailRequest(MentionBody):
@@ -482,8 +563,8 @@ class DraftEmailRequest(MentionBody):
     subject: str = Field(min_length=1)
     cc: list[EmailStr] = Field(default_factory=list)
     bcc: list[EmailStr] = Field(default_factory=list)
-    attachments: list[Path] = Field(default_factory=list)
-    include_signature: bool = True
+    attachments: list[Path] = Field(default_factory=list, description=_ATTACHMENTS)
+    include_signature: bool = Field(default=True, description=_SIGNATURE)
 
 
 class UpdateDraftRequest(ExchangeModel):
@@ -492,15 +573,24 @@ class UpdateDraftRequest(ExchangeModel):
     mode -- see ``model_fields_set`` usage in ``exchange_client/email.py``'s
     ``update_draft``)."""
 
-    id: str
-    to: list[EmailStr] | None = None
+    id: str = Field(description="Draft id from create_draft or create_reply_draft.")
+    to: list[EmailStr] | None = Field(default=None, description="Replaces the To list.")
     subject: str | None = Field(default=None, min_length=1)
-    body: str | None = None
+    body: str | None = Field(
+        default=None, description="Replaces the body; no signature is appended."
+    )
     body_type: Literal["text", "html"] = "text"
-    cc: list[EmailStr] | None = None
-    bcc: list[EmailStr] | None = None
-    attachments: list[Path] | None = None
-    mentions: list[Mention] = Field(default_factory=list)
+    cc: list[EmailStr] | None = Field(default=None, description="Replaces the Cc list.")
+    bcc: list[EmailStr] | None = Field(default=None, description="Replaces the Bcc list.")
+    attachments: list[Path] | None = Field(
+        default=None,
+        description="Replaces all attachments; [] removes them. " + _ATTACHMENTS,
+    )
+    mentions: list[Mention] = Field(
+        default_factory=list,
+        description="@-mentions for the new body (requires body); each needs its "
+        "{{mention:key}} token.",
+    )
 
     @model_validator(mode="after")
     def validate_mentions(self) -> UpdateDraftRequest:
@@ -515,21 +605,37 @@ class UpdateDraftRequest(ExchangeModel):
 
 class SendDraftRequest(ExchangeModel):
     id: str
-    confirmation_timeout_seconds: int = Field(default=10, ge=0, le=30)
+    confirmation_timeout_seconds: int = Field(
+        default=10,
+        ge=0,
+        le=30,
+        description="How long to look for the sent copy in Sent Items; 0 skips the check.",
+    )
 
 
 class SearchEmailsRequest(ExchangeModel):
     folder: str = Field(
         default="inbox",
-        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders.",
+        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders. " + _FOLDER,
     )
-    query: str | None = Field(default=None, min_length=1)
-    aqs: str | None = Field(default=None, min_length=1)
-    from_address: EmailStr | None = None
-    subject: str | None = None
-    since: date | None = None
-    before: date | None = None
-    unread_only: bool = False
+    query: str | None = Field(
+        default=None, min_length=1, description="Substring of subject, sender or body."
+    )
+    aqs: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Exchange Advanced Query Syntax, e.g. 'from:anna subject:report'. "
+        "Not combinable with any other filter.",
+    )
+    from_address: EmailStr | None = Field(default=None, description="Exact sender address.")
+    subject: str | None = Field(default=None, description="Substring of the subject.")
+    since: date | None = Field(
+        default=None, description="Received on or after this date (mailbox timezone)."
+    )
+    before: date | None = Field(
+        default=None, description="Received on or before this date (mailbox timezone)."
+    )
+    unread_only: bool = Field(default=False, description="Same as is_read=false.")
     is_read: bool | None = None
     flag_status: Literal["flagged", "complete", "none"] | None = Field(
         default=None, description="Outlook follow-up flag status."
@@ -585,8 +691,12 @@ class SearchEmailsRequest(ExchangeModel):
 
 class GetAttachmentRequest(ExchangeModel):
     email_id: str
-    attachment_id: str
-    save_path: Path | None = None
+    attachment_id: str = Field(description=_ATTACHMENT_ID)
+    save_path: Path | None = Field(
+        default=None,
+        description="Absolute directory under EXCHANGE_ATTACHMENT_ROOT, created if "
+        "missing. Default: the server's temp directory.",
+    )
 
 
 class GetEmailMimeRequest(ExchangeModel):
@@ -604,13 +714,18 @@ class EmailMimeResult(ExchangeModel):
     mime_base64: str
 
 
+_FLAG_DATE = "Setting a date also flags the message. " + _LOCAL_TIME
+
+
 class BulkMarkEmailsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
-    read: bool | None = None
-    flag: Literal["flagged", "complete", "none"] | None = None
+    ids: list[str] = Field(min_length=1, max_length=500, description=_EMAIL_IDS)
+    read: bool | None = Field(default=None, description="true marks read, false unread.")
+    flag: Literal["flagged", "complete", "none"] | None = Field(
+        default=None, description="Follow-up flag; none clears it."
+    )
     importance: Literal["low", "normal", "high"] | None = None
-    flag_start_date: datetime | None = None
-    flag_due_date: datetime | None = None
+    flag_start_date: datetime | None = Field(default=None, description=_FLAG_DATE)
+    flag_due_date: datetime | None = Field(default=None, description=_FLAG_DATE)
 
     @model_validator(mode="after")
     def validate_flag_dates(self) -> BulkMarkEmailsRequest:
@@ -628,9 +743,13 @@ class BulkMarkEmailsRequest(ExchangeModel):
 
 
 class BulkCategorizeEmailsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
-    categories: list[str] = Field(default_factory=list)
-    mode: Literal["set", "add", "remove"] = "set"
+    ids: list[str] = Field(min_length=1, max_length=500, description=_EMAIL_IDS)
+    categories: list[str] = Field(
+        default_factory=list, description="Category names; mode=set with [] clears all."
+    )
+    mode: Literal["set", "add", "remove"] = Field(
+        default="set", description="set replaces the message's categories; add/remove edit them."
+    )
 
     @model_validator(mode="after")
     def validate_categories(self) -> BulkCategorizeEmailsRequest:
@@ -642,16 +761,14 @@ class BulkCategorizeEmailsRequest(ExchangeModel):
 
 
 class ListEventsRequest(ExchangeModel):
-    start: datetime
-    end: datetime
-    calendar_id: str | None = None
-    include_recurring: bool = True
+    start: datetime = Field(description=_LOCAL_TIME)
+    end: datetime = Field(description="At most 366 days after start. " + _LOCAL_TIME)
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
+    include_recurring: bool = Field(
+        default=True, description="Include occurrences of recurring series."
+    )
     limit: int = Field(default=200, ge=1, le=1000)
-    #: View another mailbox's default calendar instead of the service account's own
-    #: (requires delegate/impersonation access to that mailbox on the server side).
-    #: Not combinable with calendar_id -- mailbox scoping only ever targets that
-    #: mailbox's default calendar.
-    mailbox: EmailStr | None = None
+    mailbox: EmailStr | None = Field(default=None, description=_MAILBOX)
 
     @model_validator(mode="after")
     def validate_range(self) -> ListEventsRequest:
@@ -664,10 +781,13 @@ class ListEventsRequest(ExchangeModel):
         return self
 
 
+_EVENT_ID = "Event id from list_events."
+
+
 class GetEventRequest(ExchangeModel):
-    id: str
-    calendar_id: str | None = None
-    mailbox: EmailStr | None = None
+    id: str = Field(description=_EVENT_ID)
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
+    mailbox: EmailStr | None = Field(default=None, description=_MAILBOX)
 
     @model_validator(mode="after")
     def validate_mailbox(self) -> GetEventRequest:
@@ -677,8 +797,8 @@ class GetEventRequest(ExchangeModel):
 
 
 class WorkHours(ExchangeModel):
-    start: str = "09:00"
-    end: str = "18:00"
+    start: str = Field(default="09:00", description="24-hour HH:MM, mailbox timezone.")
+    end: str = Field(default="18:00", description="24-hour HH:MM, mailbox timezone.")
 
     @field_validator("start", "end")
     @classmethod
@@ -696,14 +816,22 @@ class WorkHours(ExchangeModel):
 
 class CreateEventRequest(ExchangeModel):
     subject: str = Field(min_length=1)
-    start: datetime
-    end: datetime
-    calendar_id: str | None = None
+    start: datetime = Field(description=_LOCAL_TIME)
+    end: datetime = Field(description=_LOCAL_TIME)
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
     location: str | None = None
-    body: str | None = None
-    attendees: list[EmailStr] = Field(default_factory=list)
-    is_all_day: bool = False
-    reminder_minutes: int | None = Field(default=15, ge=0, le=10080)
+    body: str | None = Field(default=None, description="Plain-text description.")
+    attendees: list[EmailStr] = Field(
+        default_factory=list,
+        description="Required attendees. If any, invitations are sent immediately.",
+    )
+    is_all_day: bool = Field(
+        default=False,
+        description="Dates only; end's date is exclusive (same date = one day).",
+    )
+    reminder_minutes: int | None = Field(
+        default=15, ge=0, le=10080, description="Minutes before start; null for none."
+    )
     recurrence: RecurrencePattern | None = None
     categories: list[str] = Field(default_factory=list)
     importance: Literal["low", "normal", "high"] = "normal"
@@ -722,17 +850,26 @@ class CreateEventRequest(ExchangeModel):
 
 
 class UpdateEventRequest(ExchangeModel):
-    id: str
-    calendar_id: str | None = None
+    id: str = Field(description=_EVENT_ID)
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
     subject: str | None = None
-    start: datetime | None = None
-    end: datetime | None = None
-    location: str | None = None
-    body: str | None = None
-    add_attendees: list[EmailStr] = Field(default_factory=list)
-    remove_attendees: list[EmailStr] = Field(default_factory=list)
-    reminder_minutes: int | None = Field(default=None, ge=0, le=10080)
-    send_updates: Literal["none", "all", "modified"] = "all"
+    start: datetime | None = Field(default=None, description=_LOCAL_TIME)
+    end: datetime | None = Field(default=None, description=_LOCAL_TIME)
+    location: str | None = Field(default=None, description="null clears it.")
+    body: str | None = Field(default=None, description="Plain text; null clears it.")
+    add_attendees: list[EmailStr] = Field(
+        default_factory=list, description="Invited as required attendees."
+    )
+    remove_attendees: list[EmailStr] = Field(
+        default_factory=list, description="Removed from required and optional attendees."
+    )
+    reminder_minutes: int | None = Field(
+        default=None, ge=0, le=10080, description="null removes the reminder."
+    )
+    send_updates: Literal["none", "all", "modified"] = Field(
+        default="all",
+        description="Who is notified: all attendees, only added/removed ones (modified), or none.",
+    )
 
     @model_validator(mode="after")
     def validate_range(self) -> UpdateEventRequest:
@@ -749,25 +886,38 @@ class UpdateEventRequest(ExchangeModel):
 
 
 class BulkDeleteEventsRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=50)
-    calendar_id: str | None = None
-    notify_attendees: bool = True
-    cancel_message: str | None = None
+    ids: list[str] = Field(min_length=1, max_length=50, description="Event ids from list_events.")
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
+    notify_attendees: bool = Field(
+        default=True, description="Send cancellations for meetings you organize."
+    )
+    cancel_message: str | None = Field(
+        default=None, description="Cancellation text; used only with notify_attendees."
+    )
 
 
 class BulkRespondToInvitesRequest(ExchangeModel):
-    ids: list[str] = Field(min_length=1, max_length=50)
-    calendar_id: str | None = None
+    ids: list[str] = Field(
+        min_length=1,
+        max_length=50,
+        description="Calendar event ids from list_events, not ids of invitation emails.",
+    )
+    calendar_id: str | None = Field(default=None, description=_CALENDAR_ID)
     response: Literal["accept", "tentative", "decline"]
-    message: str | None = None
+    message: str | None = Field(default=None, description="Optional note to the organizer.")
 
 
 class FindFreeSlotsRequest(ExchangeModel):
-    attendees: list[EmailStr] = Field(min_length=1)
-    duration: int = Field(ge=1, le=1440)
-    start: datetime
-    end: datetime
-    work_hours: WorkHours | None = None
+    attendees: list[EmailStr] = Field(
+        min_length=1,
+        description="Everyone who must be free; your own address is not added automatically.",
+    )
+    duration: int = Field(ge=1, le=1440, description="Meeting length in minutes.")
+    start: datetime = Field(description=_LOCAL_TIME)
+    end: datetime = Field(description="At most 31 days after start. " + _LOCAL_TIME)
+    work_hours: WorkHours | None = Field(
+        default=None, description="Daily window for slots, applied to every day incl. weekends."
+    )
     limit: int = Field(default=200, ge=1, le=1000)
 
     @model_validator(mode="after")
@@ -877,7 +1027,7 @@ class RoomInfo(ExchangeModel):
 
 
 class ListRoomsRequest(ExchangeModel):
-    room_list: EmailStr
+    room_list: EmailStr = Field(description="Room list address from list_room_lists.")
 
 
 class AvailabilityResult(ExchangeModel):
@@ -934,14 +1084,24 @@ class ContactFull(ExchangeModel):
 
 
 class SearchContactsRequest(ExchangeModel):
-    query: str = Field(min_length=1)
-    source: Literal["personal", "gal", "all"] = "all"
+    query: str = Field(
+        min_length=1,
+        description="Name or email; personal contacts also match company and job title.",
+    )
+    source: Literal["personal", "gal", "all"] = Field(
+        default="all",
+        description="personal Contacts folder, gal (global address list), or all.",
+    )
     limit: int = Field(default=10, ge=1, le=100)
 
 
 class GetContactRequest(ExchangeModel):
-    id: str
-    source: Literal["personal", "gal"] | None = None
+    id: str = Field(
+        description="Contact id from search_contacts; GAL entries use their email address."
+    )
+    source: Literal["personal", "gal"] | None = Field(
+        default=None, description="Inferred when omitted: an id containing '@' is a GAL entry."
+    )
 
 
 class CreateContactRequest(ExchangeModel):
@@ -960,7 +1120,7 @@ class UpdateContactRequest(ExchangeModel):
     set to ``null`` clears that value on the contact (see ``model_fields_set``
     usage in ``exchange_client/contacts.py``'s ``update_contact``)."""
 
-    id: str
+    id: str = Field(description="Personal contact id from search_contacts.")
     display_name: str | None = None
     first_name: str | None = None
     last_name: str | None = None
@@ -972,8 +1132,8 @@ class UpdateContactRequest(ExchangeModel):
 
 
 class DeleteContactRequest(ExchangeModel):
-    id: str
-    hard_delete: bool = False
+    id: str = Field(description="Personal contact id from search_contacts.")
+    hard_delete: bool = Field(default=False, description=_HARD_DELETE)
 
 
 def dump_model(

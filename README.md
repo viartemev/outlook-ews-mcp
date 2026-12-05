@@ -67,7 +67,7 @@ that never modify the mailbox — they get more concurrency (see
 | Tool | Description | Read-only |
 | --- | --- | --- |
 | `ping_exchange` | Check connectivity to Exchange | ✅ |
-| `get_mailbox_info` | Get mailbox metadata | ✅ |
+| `get_mailbox_info` | Get the mailbox address, display name, timezone and Exchange version | ✅ |
 | `list_delegates` | List mailbox delegates and their folder permission levels — read-only because `exchangelib` has no delegate write support | ✅ |
 | `list_inbox_rules` | List server-side inbox rules | ✅ |
 | `create_inbox_rule` | Create a server-side inbox rule, e.g. "from this sender → move to folder" | |
@@ -89,25 +89,25 @@ that never modify the mailbox — they get more concurrency (see
 | `get_thread` | Get every message of a conversation in order, bodies included | ✅ |
 | `search_emails` | List or search mail. Defaults to Inbox; use `folder: all` or `*` for all mail folders | ✅ |
 | `send_email` | Send a new email; `from_mailbox` sends from a shared mailbox (needs Send As) | |
-| `reply_email` | Reply to an email | |
-| `forward_email` | Forward an email | |
+| `reply_email` | Reply and send immediately — to the sender, or to everyone with `reply_all` | |
+| `forward_email` | Forward an email and send it immediately | |
 | `move_emails` | Move one or more email IDs, with per-item results and new IDs | |
 | `copy_emails` | Copy one or more email IDs, with per-item results | |
 | `delete_emails` | Delete one or more email IDs, with per-item results (soft-deletes unless `hard_delete`) | |
 | `mark_emails` | Set read state, importance or follow-up flag for one or more email IDs | |
 | `categorize_emails` | Set, add or remove Outlook categories for one or more email IDs | |
-| `list_categories` | List categories in use with counts, sampled from recent messages (not the mailbox master category list) | ✅ |
-| `list_folders` | List mailbox folders | ✅ |
+| `list_categories` | List categories with counts and colours from the mailbox master category list; without one, counts categories on recent messages | ✅ |
+| `list_folders` | List mailbox folders as a tree with unread/total counts | ✅ |
 | `create_folder` | Create a mailbox folder | |
 | `rename_folder` | Rename a folder — refuses built-in folders (Inbox, Sent Items, Calendar, ...) | |
 | `delete_folder` | Delete a folder and everything in it — refuses built-in folders | |
-| `create_draft` | Create an email draft | |
+| `create_draft` | Save a new email to Drafts without sending it | |
 | `create_reply_draft` | Create a reply-all draft in the original conversation, with additional recipients, mentions and attachments; does not send | |
 | `update_draft` | Update a draft; omitted fields are left unchanged, `attachments` (if given) replaces the whole set | |
 | `send_draft` | Submit a draft and confirm its copy in Sent Items | |
 | `add_attachment` | Attach a local file to a message, typically a draft — the file must live under `EXCHANGE_ATTACHMENT_ROOT` | |
 | `delete_attachment` | Remove one attachment from a message by id | |
-| `get_attachment` | Save an attachment to disk | |
+| `get_attachment` | Save one attachment as a file on the server's disk; never overwrites | |
 
 For a short digest of mail addressed directly to the mailbox owner, start with
 `search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave
@@ -150,13 +150,13 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | --- | --- | --- |
 | `list_events` | List calendar events in a time range; pass `mailbox` for a colleague's or shared mailbox's default calendar (needs read access to that calendar, not combinable with `calendar_id`). If only free/busy is shared, falls back to the availability service: events then have an empty `id` and carry only time, status, subject and location | ✅ |
 | `get_event` | Get a calendar event by id; pass `mailbox` for a colleague's calendar | ✅ |
-| `create_event` | Create a calendar event | |
-| `update_event` | Update a calendar event | |
-| `find_free_slots` | Find open meeting time slots | ✅ |
+| `create_event` | Create an event, optionally all-day or recurring; with attendees, invitations go out immediately | |
+| `update_event` | Update an event; omitted fields stay unchanged, attendees notified per `send_updates` | |
+| `find_free_slots` | Find slots when every attendee is free (your own address is not added automatically) | ✅ |
 | `delete_events` | Delete one or more event IDs, with per-item results | |
 | `respond_to_invites` | Respond to one or more invite IDs, with per-item results | |
 | `get_my_availability` | Get free/busy slots; pass `mailbox` for a colleague's calendar | ✅ |
-| `list_calendars` | List calendars | ✅ |
+| `list_calendars` | List your calendar folders; their ids work as `calendar_id` | ✅ |
 | `list_room_lists` | List Room Finder room lists (groups of meeting rooms) | ✅ |
 | `list_rooms` | List the meeting rooms in a Room Finder room list | ✅ |
 
@@ -164,10 +164,10 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 
 | Tool | Description | Read-only |
 | --- | --- | --- |
-| `search_contacts` | Search contacts | ✅ |
+| `search_contacts` | Search personal contacts and/or the global address list (GAL) | ✅ |
 | `get_contact` | Get a contact by id | ✅ |
 | `create_contact` | Create a personal contact | |
-| `update_contact` | Update a personal contact | |
+| `update_contact` | Update a personal contact; omitted fields stay unchanged, `null` clears a field | |
 | `delete_contact` | Delete a personal contact | |
 
 ## Typical use cases
