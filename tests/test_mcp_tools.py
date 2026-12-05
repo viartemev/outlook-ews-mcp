@@ -140,6 +140,29 @@ def test_build_mcp_server_registers_typed_tools(client, settings) -> None:
     assert read["ids"]["maxItems"] == 50
 
 
+def test_request_field_descriptions_reach_the_published_schema(client, settings) -> None:
+    """Field descriptions are the documentation the calling model reads; a binding
+    change that dropped them would leave every parameter unexplained."""
+    from outlook_mcp.tool_specs import TOOL_SPECS
+
+    server = build_mcp_server(settings=settings, client=client)
+    for spec in TOOL_SPECS:
+        if spec.request_model is None:
+            continue
+        properties = server._tool_manager._tools[spec.name].parameters["properties"]
+        for name, field in spec.request_model.model_fields.items():
+            if field.description is not None:
+                assert properties[name].get("description") == field.description, (
+                    spec.name,
+                    name,
+                )
+
+    # Nested models are published under $defs, with their own field descriptions.
+    create_event = server._tool_manager._tools["create_event"].parameters
+    interval = create_event["$defs"]["RecurrencePattern"]["properties"]["interval"]
+    assert "must be 1 for yearly" in interval["description"]
+
+
 def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
     server = build_mcp_server(settings=settings, client=client)
 
