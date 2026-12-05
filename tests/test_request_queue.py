@@ -43,7 +43,6 @@ def _tool(registry: SlowRegistry, gateway: ToolGateway, *, read_only: bool = Fal
     spec = ToolSpec(
         "get_email_mime",
         "Get an email",
-        lambda c, a: None,
         request_model=GetEmailMimeRequest,
         read_only=read_only,
     )
@@ -141,7 +140,6 @@ def test_a_tool_that_only_writes_locally_still_runs_alongside_reads() -> None:
     spec = ToolSpec(
         "get_attachment",
         "Save an attachment",
-        lambda c, a: None,
         request_model=GetEmailMimeRequest,
         mailbox_read_only=True,
     )
@@ -164,7 +162,7 @@ def test_every_tool_shares_one_queue() -> None:
     first = _tool(registry, gateway)
     second = bind_mcp_tool(
         registry.call,
-        ToolSpec("get_thread", "Thread", lambda c, a: None, request_model=GetEmailMimeRequest),
+        ToolSpec("get_thread", "Thread", request_model=GetEmailMimeRequest),
         gateway,
     )
 
@@ -253,14 +251,14 @@ def test_the_queue_cap_setting_has_a_default() -> None:
     assert gateway.max_queue_size == 20
 
 
-def test_every_registered_tool_is_awaitable(client, settings) -> None:
+def test_every_registered_tool_is_awaitable(fake_backend, settings) -> None:
     """A tool registered as a plain function runs on the event loop thread and
     freezes the server for the length of the call."""
     from mcp.server.fastmcp.tools.base import _is_async_callable
 
     from outlook_mcp.server import build_mcp_server
 
-    server = build_mcp_server(settings=settings, client=client)
+    server = build_mcp_server(settings=settings, backend=fake_backend)
     sync_tools = [
         name
         for name, tool in server._tool_manager._tools.items()
@@ -289,12 +287,8 @@ class KindedRegistry(SlowRegistry):
 
 
 def _kinded_tools(registry: KindedRegistry, gateway: ToolGateway):
-    read_spec = ToolSpec(
-        "read_tool", "Read", lambda c, a: None, request_model=GetEmailMimeRequest, read_only=True
-    )
-    write_spec = ToolSpec(
-        "write_tool", "Write", lambda c, a: None, request_model=GetEmailMimeRequest
-    )
+    read_spec = ToolSpec("read_tool", "Read", request_model=GetEmailMimeRequest, read_only=True)
+    write_spec = ToolSpec("write_tool", "Write", request_model=GetEmailMimeRequest)
     return (
         bind_mcp_tool(registry.call, read_spec, gateway),
         bind_mcp_tool(registry.call, write_spec, gateway),
@@ -380,23 +374,3 @@ def test_reads_and_writes_share_the_admission_cap() -> None:
 
     rejected = [r for r in results if r.isError and r.structuredContent["error"] == "server_busy"]
     assert len(rejected) == 2
-
-
-def test_the_read_only_flag_agrees_with_the_facade_retry_classification() -> None:
-    """spec.read_only is the readOnlyHint shown to clients and drives scheduling.
-    ExchangeClient keeps its own independent idempotency classification:
-    only calls that are safe to repeat go through _retry_read. A tool the gateway
-    parallelizes as a read but the facade refuses to retry (or vice versa) means
-    one of the two classifications is wrong."""
-    import inspect as inspect_module
-
-    from outlook_mcp.exchange_client import ExchangeClient
-    from outlook_mcp.tool_specs import TOOL_SPECS
-
-    for spec in TOOL_SPECS:
-        method = getattr(ExchangeClient, spec.handler.__name__)
-        retries = "_retry_read" in inspect_module.getsource(method)
-        assert retries == spec.read_only, (
-            f"{spec.name}: read_only={spec.read_only} but the facade "
-            f"{'uses' if retries else 'does not use'} _retry_read"
-        )

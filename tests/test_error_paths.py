@@ -251,7 +251,7 @@ def test_ping_maps_an_inbox_failure(settings) -> None:
     backend = _backend(settings, inbox=BadInbox(), protocol=SimpleNamespace(version=None))
 
     with pytest.raises(APIError) as excinfo:
-        backend.ping()
+        backend.ping_exchange()
 
     assert excinfo.value.code == "auth_failed"
 
@@ -265,7 +265,7 @@ def test_ping_and_mailbox_info_succeed_on_a_healthy_account(settings) -> None:
         fullname="User Example",
     )
 
-    ping = backend.ping()
+    ping = backend.ping_exchange()
     assert ping.status == "ok"
     assert ping.version == "Exchange2016"
 

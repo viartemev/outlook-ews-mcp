@@ -17,7 +17,6 @@ from pydantic.fields import FieldInfo
 
 from .config import Settings
 from .errors import APIError
-from .exchange_client import ExchangeClient
 from .models import ExchangeModel
 
 logger = logging.getLogger(__name__)
@@ -70,9 +69,9 @@ class ToolGateway:
     A call is instead bounded by EXCHANGE_TIMEOUT plus EXCHANGE_MAX_RETRY_WAIT_
     SECONDS. The account's retry_policy is FailFast (exchange_client/base.py), so
     every EWS service call raises on its first transient error instead of
-    exchangelib retrying it internally with no cumulative time limit; ExchangeClient
-    then retries read-only calls itself, bounded by a monotonic deadline built from
-    EXCHANGE_MAX_RETRY_WAIT_SECONDS (see ExchangeClient._retry_read). Non-idempotent
+    exchangelib retrying it internally with no cumulative time limit; ToolRegistry
+    then retries read-only tools itself, bounded by a monotonic deadline built from
+    EXCHANGE_MAX_RETRY_WAIT_SECONDS (see ToolRegistry._retry_read). Non-idempotent
     calls -- send, create, delete, and the like -- are never retried: an ambiguous
     failure could mean the operation already happened on the server. Overruns past
     the expected budget are logged.
@@ -172,22 +171,28 @@ def _field_annotation(field: FieldInfo) -> Any:
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """Everything needed to register one Outlook MCP tool, in one place."""
+    """Everything needed to register one Outlook MCP tool, in one place.
+
+    The tool runs the ExchangeBackend method named ``name``: with the validated
+    ``request_model`` instance, or with no argument when there is none.
+    """
 
     name: str
     description: str
-    handler: Callable[[ExchangeClient, dict[str, Any]], Any]
     request_model: type[ExchangeModel] | None = None
     #: Validated by ToolRegistry for successful calls. FastMCP output-schema
     #: validation remains disabled because error payloads intentionally use a
     #: different shape and are returned with CallToolResult.isError=true.
     response_model: Any = None
+    #: readOnlyHint for clients; also what ToolRegistry retries when Exchange
+    #: reports itself busy, and what ToolGateway runs alongside other reads.
     read_only: bool = False
     destructive: bool = False
     #: Changes nothing in the mailbox even though read_only is False, because it
     #: writes somewhere else (get_attachment saves to local disk). read_only is
     #: what clients see as readOnlyHint and may auto-approve on, so it must stay
-    #: honest; this flag only lets the gateway run the tool alongside reads.
+    #: honest; this flag only lets the gateway run the tool alongside reads. Not
+    #: retried: a retry after a partial download could leave an orphaned file.
     mailbox_read_only: bool = False
 
 

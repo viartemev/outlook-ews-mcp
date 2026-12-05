@@ -146,7 +146,7 @@ def test_map_exception_classifies_by_exchangelib_type_not_message_text(settings)
 
 
 def test_map_exception_marks_transient_busy_errors_as_retryable(settings) -> None:
-    """These must be safe for ExchangeClient._retry_read to retry automatically on
+    """These must be safe for ToolRegistry._retry_read to retry automatically on
     read-only calls -- the account's retry_policy is FailFast, so exchangelib no
     longer retries them internally (see exchange_client/base.py)."""
     backend = EWSExchangeBackend(settings)

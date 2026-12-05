@@ -2,63 +2,6 @@ from __future__ import annotations
 
 from . import models
 from .mcp_tools import ToolSpec
-from .tools.calendar import (
-    create_event,
-    delete_events,
-    find_free_slots,
-    get_event,
-    get_my_availability,
-    list_calendars,
-    list_events,
-    list_room_lists,
-    list_rooms,
-    respond_to_invites,
-    update_event,
-)
-from .tools.contacts import (
-    create_contact,
-    delete_contact,
-    get_contact,
-    search_contacts,
-    update_contact,
-)
-from .tools.email import (
-    add_attachment,
-    categorize_emails,
-    copy_emails,
-    create_draft,
-    create_folder,
-    create_reply_draft,
-    delete_attachment,
-    delete_emails,
-    delete_folder,
-    forward_email,
-    get_attachment,
-    get_email_mime,
-    get_emails,
-    get_thread,
-    list_categories,
-    list_folders,
-    mark_emails,
-    move_emails,
-    rename_folder,
-    reply_email,
-    search_emails,
-    send_draft,
-    send_email,
-    update_draft,
-)
-from .tools.system import (
-    create_inbox_rule,
-    delete_inbox_rule,
-    get_mailbox_info,
-    get_out_of_office,
-    list_delegates,
-    list_inbox_rules,
-    ping_exchange,
-    set_out_of_office,
-    update_inbox_rule,
-)
 
 _RULES_WARNING = (
     " WARNING: managing rules over EWS removes the client-side rule blob desktop "
@@ -66,20 +9,18 @@ _RULES_WARNING = (
 )
 
 #: The single source of truth for every Outlook MCP tool: name, description,
-#: handler, request/response schema, and MCP annotations all live together so
-#: adding a tool means adding one entry here instead of touching N call sites.
+#: request/response schema, and MCP annotations. Each tool runs the
+#: ExchangeBackend method of the same name (see server.ToolRegistry).
 TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "ping_exchange",
         "Check connectivity to Exchange",
-        ping_exchange,
         response_model=models.PingResult,
         read_only=True,
     ),
     ToolSpec(
         "get_mailbox_info",
         "Get mailbox metadata",
-        get_mailbox_info,
         response_model=models.MailboxInfo,
         read_only=True,
     ),
@@ -87,7 +28,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "list_delegates",
         "List mailbox delegates and their folder permission levels. Read-only: "
         "managing delegates is not supported by exchangelib.",
-        list_delegates,
         response_model=list[models.DelegateInfo],
         read_only=True,
     ),
@@ -95,7 +35,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "list_inbox_rules",
         "List server-side inbox rules (the curated subset of conditions and "
         "actions this API models)",
-        list_inbox_rules,
         response_model=list[models.InboxRule],
         read_only=True,
     ),
@@ -103,7 +42,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "create_inbox_rule",
         "Create a server-side inbox rule, e.g. 'from this sender -> move to "
         "folder'." + _RULES_WARNING,
-        create_inbox_rule,
         request_model=models.CreateInboxRuleRequest,
         response_model=models.InboxRule,
         destructive=True,
@@ -112,7 +50,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "update_inbox_rule",
         "Enable/disable an inbox rule or change its priority. Other fields are "
         "deliberately not updatable here." + _RULES_WARNING,
-        update_inbox_rule,
         request_model=models.UpdateInboxRuleRequest,
         response_model=models.InboxRule,
         destructive=True,
@@ -120,7 +57,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "delete_inbox_rule",
         "Delete a server-side inbox rule by id." + _RULES_WARNING,
-        delete_inbox_rule,
         request_model=models.DeleteInboxRuleRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -128,7 +64,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "get_out_of_office",
         "Get the mailbox out-of-office (automatic reply) settings",
-        get_out_of_office,
         response_model=models.OutOfOfficeSettings,
         read_only=True,
     ),
@@ -136,7 +71,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "set_out_of_office",
         "Set the mailbox out-of-office (automatic reply): disabled, enabled, or "
         "scheduled with a start/end window",
-        set_out_of_office,
         request_model=models.OutOfOfficeSettings,
         response_model=models.OutOfOfficeSettings,
         destructive=True,
@@ -146,7 +80,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "Read one or more email IDs in input order, with per-item failures. "
         "Use unique_body=true for new text suitable for summaries. HTML and headers are opt-in. "
         "Text and HTML share a 100,000-character batch budget.",
-        get_emails,
         request_model=models.GetEmailsRequest,
         response_model=models.GetEmailsResult,
         read_only=True,
@@ -154,7 +87,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "get_email_mime",
         "Export a message's raw RFC 822 MIME content, base64-encoded",
-        get_email_mime,
         request_model=models.GetEmailMimeRequest,
         response_model=models.EmailMimeResult,
         read_only=True,
@@ -164,7 +96,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "Get every message of a conversation in chronological order, bodies "
         "included. Pass the id of any message in the thread, or a conversation_id "
         "from a listing.",
-        get_thread,
         request_model=models.GetThreadRequest,
         response_model=models.Thread,
         read_only=True,
@@ -179,7 +110,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "or aqs by itself for server-side Advanced Query Syntax. For summaries, search with "
         "preview_chars=0 (300–500 if subjects are unclear), then call "
         "get_emails(ids=[...], unique_body=true) for the selected messages.",
-        search_emails,
         request_model=models.SearchEmailsRequest,
         response_model=list[models.EmailSummary],
         read_only=True,
@@ -188,7 +118,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "send_email",
         "Send a new email. Set from_mailbox to send from a shared mailbox you have "
         "Send As rights on; its Sent Items keeps the copy",
-        send_email,
         request_model=models.SendEmailRequest,
         response_model=models.SendResult,
         destructive=True,
@@ -196,7 +125,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "reply_email",
         "Reply to an email",
-        reply_email,
         request_model=models.ReplyEmailRequest,
         response_model=models.SendResult,
         destructive=True,
@@ -204,7 +132,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "forward_email",
         "Forward an email",
-        forward_email,
         request_model=models.ForwardEmailRequest,
         response_model=models.SendResult,
         destructive=True,
@@ -213,7 +140,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "move_emails",
         "Move one or more email IDs to another folder in one call. Per-item results: one "
         "bad id does not fail the rest. Moved items get new ids.",
-        move_emails,
         request_model=models.BulkMoveEmailsRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -221,7 +147,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "copy_emails",
         "Copy one or more email IDs to another folder in one call, with per-item results.",
-        copy_emails,
         request_model=models.BulkMoveEmailsRequest,
         response_model=models.BulkResult,
     ),
@@ -229,7 +154,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "delete_emails",
         "Delete one or more email IDs in one call, with per-item results. Soft-deletes to "
         "Deleted Items unless hard_delete is set.",
-        delete_emails,
         request_model=models.BulkDeleteEmailsRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -238,7 +162,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "mark_emails",
         "Update read state, importance, or the follow-up flag for one or more email IDs in "
         "one call, with per-item results.",
-        mark_emails,
         request_model=models.BulkMarkEmailsRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -247,7 +170,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "categorize_emails",
         "Set, add, or remove Outlook categories for one or more email IDs in one call, "
         "with per-item results.",
-        categorize_emails,
         request_model=models.BulkCategorizeEmailsRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -256,7 +178,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "list_categories",
         "List the categories in use, with counts. Collected from the most recent "
         "messages of the given folders, not from the mailbox master category list.",
-        list_categories,
         request_model=models.ListCategoriesRequest,
         response_model=list[models.CategoryUsage],
         read_only=True,
@@ -264,7 +185,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "list_folders",
         "List mailbox folders",
-        list_folders,
         request_model=models.ListFoldersRequest,
         response_model=list[models.FolderInfo],
         read_only=True,
@@ -272,7 +192,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "create_folder",
         "Create a mailbox folder",
-        create_folder,
         request_model=models.CreateFolderRequest,
         response_model=models.ActionResult,
     ),
@@ -280,7 +199,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "rename_folder",
         "Rename a mailbox folder. Refuses distinguished folders (Inbox, Sent Items, "
         "Calendar, etc.)",
-        rename_folder,
         request_model=models.RenameFolderRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -290,7 +208,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "Delete a mailbox folder and everything in it. Soft-deletes to Deleted Items "
         "unless hard_delete is set. Refuses distinguished folders (Inbox, Sent Items, "
         "Calendar, etc.)",
-        delete_folder,
         request_model=models.DeleteFolderRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -298,7 +215,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "create_draft",
         "Create an email draft",
-        create_draft,
         request_model=models.DraftEmailRequest,
         response_model=models.ActionResult,
     ),
@@ -306,7 +222,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "create_reply_draft",
         "Create a reply-all draft in the original thread without sending. Supports HTML, "
         "{{mention:key}} tokens, additional To/CC recipients and attachments.",
-        create_reply_draft,
         request_model=models.CreateReplyDraftRequest,
         response_model=models.ActionResult,
     ),
@@ -314,7 +229,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "update_draft",
         "Update an existing email draft. Omitted fields are left unchanged; "
         "'attachments', if given, replaces the draft's entire attachment set",
-        update_draft,
         request_model=models.UpdateDraftRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -324,7 +238,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "Submit a draft and verify its copy in Sent Items. sent_confirmed means the copy "
         "was found, not recipient delivery. submitted/submitted_unconfirmed must not be "
         "retried blindly. Returns the actual sent-copy mailbox and correlation ID.",
-        send_draft,
         request_model=models.SendDraftRequest,
         response_model=models.SendResult,
         destructive=True,
@@ -333,7 +246,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "add_attachment",
         "Attach a local file to an existing message, typically a draft. The file "
         "must live under EXCHANGE_ATTACHMENT_ROOT.",
-        add_attachment,
         request_model=models.AddAttachmentRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -341,7 +253,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "delete_attachment",
         "Remove one attachment from a message by attachment id",
-        delete_attachment,
         request_model=models.DeleteAttachmentRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -349,7 +260,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "get_attachment",
         "Save an attachment to disk",
-        get_attachment,
         request_model=models.GetAttachmentRequest,
         response_model=models.AttachmentResult,
         # Not read_only: it writes a new file to local disk, and readOnlyHint tells
@@ -365,7 +275,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "already granted on the server; not combinable with calendar_id). If only "
         "free/busy is shared, events come from the availability service with an empty "
         "id and only time, status, subject and location",
-        list_events,
         request_model=models.ListEventsRequest,
         response_model=list[models.CalendarEvent],
         read_only=True,
@@ -374,7 +283,6 @@ TOOL_SPECS: list[ToolSpec] = [
         "get_event",
         "Get a calendar event by ID. Set mailbox to read from a colleague's "
         "default calendar instead of your own",
-        get_event,
         request_model=models.GetEventRequest,
         response_model=models.CalendarEvent,
         read_only=True,
@@ -382,7 +290,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "create_event",
         "Create a calendar event",
-        create_event,
         request_model=models.CreateEventRequest,
         response_model=models.CreateEventResult,
         destructive=True,
@@ -390,7 +297,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "update_event",
         "Update a calendar event",
-        update_event,
         request_model=models.UpdateEventRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -398,7 +304,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "find_free_slots",
         "Find up to limit meeting time slots",
-        find_free_slots,
         request_model=models.FindFreeSlotsRequest,
         response_model=list[models.FreeSlot],
         read_only=True,
@@ -406,7 +311,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "delete_events",
         "Delete one or more calendar event IDs in one call, with per-item results",
-        delete_events,
         request_model=models.BulkDeleteEventsRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -414,7 +318,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "respond_to_invites",
         "Respond to one or more calendar invite IDs in one call, with per-item results",
-        respond_to_invites,
         request_model=models.BulkRespondToInvitesRequest,
         response_model=models.BulkResult,
         destructive=True,
@@ -422,7 +325,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "get_my_availability",
         "Get free and busy slots. Set mailbox to check a colleague's calendar instead of your own",
-        get_my_availability,
         request_model=models.ListEventsRequest,
         response_model=models.AvailabilityResult,
         read_only=True,
@@ -430,21 +332,18 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "list_calendars",
         "List calendars",
-        list_calendars,
         response_model=list[models.CalendarInfo],
         read_only=True,
     ),
     ToolSpec(
         "list_room_lists",
         "List Room Finder room lists (groups of meeting rooms)",
-        list_room_lists,
         response_model=list[models.RoomListInfo],
         read_only=True,
     ),
     ToolSpec(
         "list_rooms",
         "List the meeting rooms in a Room Finder room list",
-        list_rooms,
         request_model=models.ListRoomsRequest,
         response_model=list[models.RoomInfo],
         read_only=True,
@@ -452,7 +351,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "search_contacts",
         "Search contacts",
-        search_contacts,
         request_model=models.SearchContactsRequest,
         response_model=list[models.ContactSummary],
         read_only=True,
@@ -460,7 +358,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "get_contact",
         "Get a contact by ID",
-        get_contact,
         request_model=models.GetContactRequest,
         response_model=models.ContactFull,
         read_only=True,
@@ -468,14 +365,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "create_contact",
         "Create a personal contact",
-        create_contact,
         request_model=models.CreateContactRequest,
         response_model=models.ActionResult,
     ),
     ToolSpec(
         "update_contact",
         "Update a personal contact",
-        update_contact,
         request_model=models.UpdateContactRequest,
         response_model=models.ActionResult,
         destructive=True,
@@ -483,7 +378,6 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "delete_contact",
         "Delete a personal contact",
-        delete_contact,
         request_model=models.DeleteContactRequest,
         response_model=models.ActionResult,
         destructive=True,
