@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -203,6 +205,45 @@ def test_get_attachment_aborts_stream_over_limit_and_discards_partial_file(
 
     assert excinfo.value.code == "validation_error"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_get_attachment_without_save_path_returns_content_inline(
+    settings, tmp_path: Path, monkeypatch
+) -> None:
+    """Over HTTP the client never sees the server's disk, so without save_path the
+    bytes come back in the response -- and nothing is written anywhere, not even
+    to the system temp directory."""
+    temp_dir = tmp_path / "system-temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    backend = EWSExchangeBackend(settings.model_copy(update={"attachment_root": None}))
+    attachment = FakeStreamingAttachment("att-1", "../report.pdf", b"%PDF-1.7 streamed")
+    monkeypatch.setattr(
+        backend, "_fetch_item", lambda *a, **k: SimpleNamespace(attachments=[attachment])
+    )
+
+    result = backend.get_attachment(GetAttachmentRequest(email_id="email-1", attachment_id="att-1"))
+
+    assert base64.b64decode(result.content_base64 or "") == b"%PDF-1.7 streamed"
+    assert result.saved_path is None
+    assert result.filename == "report.pdf"
+    assert result.size == len(b"%PDF-1.7 streamed")
+    assert result.content_type == "application/octet-stream"
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_get_attachment_inline_aborts_stream_over_limit(settings, monkeypatch) -> None:
+    settings.attachment_max_size_mb = 1
+    backend = EWSExchangeBackend(settings)
+    attachment = FakeStreamingAttachment("att-1", "big.bin", b"x" * (2 * 1024 * 1024), size=None)
+    monkeypatch.setattr(
+        backend, "_fetch_item", lambda *a, **k: SimpleNamespace(attachments=[attachment])
+    )
+
+    with pytest.raises(APIError) as excinfo:
+        backend.get_attachment(GetAttachmentRequest(email_id="email-1", attachment_id="att-1"))
+
+    assert excinfo.value.code == "validation_error"
 
 
 def test_get_my_availability_computes_free_slots(settings, monkeypatch) -> None:

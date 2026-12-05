@@ -65,8 +65,8 @@ class Attachment(ExchangeModel):
     size: int | None = None
     content_type: str | None = None
     # False for an embedded Exchange item (a forwarded email/calendar invite/contact
-    # attached as an item rather than a file) -- get_attachment can only save file
-    # attachments to disk, not these.
+    # attached as an item rather than a file) -- get_attachment can only return
+    # file attachments, not these.
     downloadable: bool = True
 
 
@@ -854,8 +854,12 @@ class ActionResult(ExchangeModel):
 class AttachmentResult(ExchangeModel):
     filename: str
     size: int
-    saved_path: str
     content_type: str | None = None
+    #: Where the file was written; only when the request gave save_path.
+    saved_path: str | None = None
+    #: The attachment bytes, base64-encoded; only when the request gave no
+    #: save_path. Base64 for the same reason as EmailMimeResult.mime_base64.
+    content_base64: str | None = None
 
 
 class CalendarInfo(ExchangeModel):

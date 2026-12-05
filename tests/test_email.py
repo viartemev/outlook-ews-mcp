@@ -319,6 +319,9 @@ def test_get_attachment_rejects_save_path_when_root_not_configured(client, tmp_p
     assert "EXCHANGE_ATTACHMENT_ROOT" in excinfo.value.details[0]["reason"]
 
 
-def test_get_attachment_allows_no_save_path_when_root_not_configured(client) -> None:
+def test_get_attachment_returns_content_inline_without_save_path(client) -> None:
+    """No save_path means no local file access at all, so it needs no
+    EXCHANGE_ATTACHMENT_ROOT."""
     result = get_attachment(client, {"email_id": "email-1", "attachment_id": "attachment-1"})
-    assert result["filename"] == "test.txt"
+    assert result["content_base64"] == "aGVsbG8="
+    assert result["saved_path"] is None

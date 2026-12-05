@@ -107,7 +107,7 @@ that never modify the mailbox — they get more concurrency (see
 | `send_draft` | Submit a draft and confirm its copy in Sent Items | |
 | `add_attachment` | Attach a local file to a message, typically a draft — the file must live under `EXCHANGE_ATTACHMENT_ROOT` | |
 | `delete_attachment` | Remove one attachment from a message by id | |
-| `get_attachment` | Save an attachment to disk | |
+| `get_attachment` | Download a file attachment: inline as base64 by default, or written under `EXCHANGE_ATTACHMENT_ROOT` with `save_path` | |
 
 For a short digest of mail addressed directly to the mailbox owner, start with
 `search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave
@@ -200,14 +200,14 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 - `EXCHANGE_AUTH_TYPE=Basic` sends credentials in the clear, so the server refuses to
   start against an `http://` `EXCHANGE_SERVER`; only override with
   `EXCHANGE_ALLOW_INSECURE_BASIC_AUTH=true` for a local/test server you control.
-- `get_attachment` writes files to disk, and `send_email`/`reply_email`/`forward_email`/
+- `get_attachment` with `save_path` writes files to disk, and `send_email`/`reply_email`/`forward_email`/
   `create_draft` read local files (via `attachments`) and attach their contents to
   outgoing mail. Combined with untrusted email content, this is a plausible path for
   prompt-injected exfiltration of any file readable by the process. Local file access is
   **refused by default** and only works once `EXCHANGE_ATTACHMENT_ROOT` is set to an
   absolute directory, which then confines both `attachments` paths and `get_attachment`'s
-  `save_path` to that directory tree (an unset `save_path` still falls back to the system
-  temp directory).
+  `save_path` to that directory tree. Without `save_path`, `get_attachment` returns the
+  content inline and touches no local file.
 - `outlook-ews-mcp-smoke` is privacy-safe by default and prints only masked mailbox info
   plus counts; set `OUTLOOK_MCP_SMOKE_INCLUDE_DATA=true` only if you explicitly want real
   inbox/event data in stdout.
@@ -264,7 +264,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 | `EXCHANGE_TIMEOUT` | `30` | Per-request timeout in seconds (1–300) |
 | `EXCHANGE_MAX_RETRY_WAIT_SECONDS` | `90` | Wall-clock retry budget for **read-only** calls when Exchange reports itself busy, not a retry count; `0` disables retries. Writes are never auto-retried |
 | `EXCHANGE_IMPERSONATE_AS` | unset | Mailbox to impersonate (requires Exchange impersonation permissions) |
-| `EXCHANGE_ATTACHMENT_MAX_SIZE_MB` | `10` | Max size per attachment, enforced on both upload and `get_attachment` download (1–100) |
+| `EXCHANGE_ATTACHMENT_MAX_SIZE_MB` | `10` | Max size per attachment, enforced on both upload and `get_attachment` download, inline or to disk (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_COUNT` | `10` | Max attachments on a single send/reply/forward/create_draft call (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB` | `25` | Max combined attachment size on a single call (1–500) |
 | `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`save_path`; set to an absolute directory to allow paths inside it |
@@ -292,7 +292,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 - Direct sends report `submitted`, not recipient delivery. `send_draft` looks up the
   sent copy and returns its new ID when confirmed; it never echoes the invalidated draft ID.
 - Attachment metadata includes `downloadable`; embedded Exchange item attachments have
-  `downloadable: false` and can't be saved by `get_attachment`.
+  `downloadable: false` and can't be downloaded by `get_attachment`.
 
 ## Reply drafts, Outlook mentions, and send confirmation
 

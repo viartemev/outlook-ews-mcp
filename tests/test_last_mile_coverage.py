@@ -600,6 +600,26 @@ def test_get_attachment_cleans_up_after_a_failed_write(settings, tmp_path, monke
     assert list(tmp_path.iterdir()) == []
 
 
+def test_get_attachment_inline_maps_a_failed_download(settings) -> None:
+    from exchangelib import FileAttachment
+
+    class BrokenContent(FileAttachment):
+        @property
+        def fp(self):
+            raise ErrorAccessDenied("content is gone")
+
+    attachment = BrokenContent()
+    attachment.attachment_id = SimpleNamespace(id="att-1")
+    attachment.name = "report.txt"
+    item = _mail_item(attachments=[attachment])
+    backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
+
+    with pytest.raises(APIError) as excinfo:
+        backend.get_attachment(GetAttachmentRequest(email_id="item-1", attachment_id="att-1"))
+
+    assert excinfo.value.code == "permission_denied"
+
+
 def test_get_attachment_unknown_id_is_not_found(settings, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "attachment_root", tmp_path)
     item = _mail_item(attachments=[])
