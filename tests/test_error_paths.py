@@ -124,6 +124,29 @@ def test_resolve_folder_looks_up_only_the_requested_well_known_folder(settings) 
     assert backend._resolve_folder("Inbox") is _FOLDER
 
 
+@pytest.mark.parametrize("name", ["Sent Items", "sent items", "Sent_Items", "SentItems"])
+def test_resolve_folder_accepts_display_names_of_well_known_folders(settings, name) -> None:
+    # On a German mailbox the folder is "Gesendete Elemente", so "Sent Items" only
+    # resolves through the well-known folder map.
+    sent = SimpleNamespace(name="Gesendete Elemente")
+    backend = _backend(settings)
+    backend._account = SimpleNamespace(sent=sent)
+
+    assert backend._resolve_folder(name) is sent
+    assert backend._resolve_folder(name + "/") is sent
+
+
+def test_resolve_folder_accepts_display_names_as_path_start(settings) -> None:
+    child = SimpleNamespace(name="Projects", children=[])
+    sent = SimpleNamespace(name="Gesendete Elemente", children=[child])
+    root = SimpleNamespace(name="root", children=[])
+    backend = _backend(settings)
+    backend._account = SimpleNamespace(sent=sent, root=root)
+    backend._get_folder_by_id = lambda _value: None
+
+    assert backend._resolve_folder("Sent Items/Projects") is child
+
+
 def test_resolve_folder_maps_an_unreadable_well_known_folder(settings) -> None:
     backend = _backend(settings)
     backend._account = _OnlyInboxShared()
