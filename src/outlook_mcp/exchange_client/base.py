@@ -128,11 +128,23 @@ _BUILTIN_FOLDERS = {
     "sentitems": "sent",
     "drafts": "drafts",
     "deleted": "trash",
+    "deleteditems": "trash",
     "trash": "trash",
     "junk": "junk",
+    "junkemail": "junk",
     "calendar": "calendar",
     "contacts": "contacts",
 }
+
+
+def _builtin_key(name: str) -> str:
+    """Normalize a folder name for _BUILTIN_FOLDERS.
+
+    Models often pass the English display names ("Sent Items", "Junk E-Mail").
+    On a mailbox in another language no folder carries that name, so the path
+    lookup fails. Spaces, hyphens and underscores are dropped before the lookup.
+    """
+    return re.sub(r"[\s_-]+", "", name).lower()
 
 
 class BaseEWSBackend:
@@ -363,8 +375,8 @@ class BaseEWSBackend:
         if not value or value == "root":
             return account.root
         normalized = value.strip("/").lower()
-        if normalized in _BUILTIN_FOLDERS:
-            return self._builtin_folder(account, normalized)
+        if _builtin_key(normalized) in _BUILTIN_FOLDERS:
+            return self._builtin_folder(account, _builtin_key(normalized))
         if normalized == "archive":
             # "Archive" most commonly means the user's named Archive folder under
             # Top of Information Store, not the separate personal-archive mailbox
@@ -394,8 +406,8 @@ class BaseEWSBackend:
         # whose children are Top of Information Store plus dozens of hidden system
         # folders -- user folders hang off TOIS itself.
         candidates: list[tuple[Folder, list[str]]] = []
-        if parts[0].lower() in _BUILTIN_FOLDERS:
-            candidates.append((self._builtin_folder(account, parts[0].lower()), parts[1:]))
+        if _builtin_key(parts[0]) in _BUILTIN_FOLDERS:
+            candidates.append((self._builtin_folder(account, _builtin_key(parts[0])), parts[1:]))
         if parts[0].lower() == "archive":
             named = self._find_named_folder(parts[0])
             if named is not None:
