@@ -4,7 +4,7 @@ import anyio
 import pytest
 
 from outlook_mcp.mcp_tools import ToolSpec, bind_mcp_tool
-from outlook_mcp.models import EmailSummary, SearchContactsRequest, SearchEmailsRequest
+from outlook_mcp.models import EmailSummary, InboxRule, SearchContactsRequest, SearchEmailsRequest
 from outlook_mcp.server import build_mcp_server, build_registry
 
 
@@ -152,6 +152,7 @@ def test_list_folders_exposes_and_applies_name_filter(client, settings, monkeypa
     server = build_mcp_server(settings=settings, client=client)
     tool = next(t for t in anyio.run(server.list_tools) if t.name == "list_folders")
     fields = tool.inputSchema["properties"]
+    assert "mailbox root" in fields["parent"]["description"]
     assert "default 2" in fields["depth"]["description"]
     assert "10" in fields["depth"]["description"]
     assert "case-insensitive" in fields["name"]["description"]
@@ -162,6 +163,34 @@ def test_list_folders_exposes_and_applies_name_filter(client, settings, monkeypa
     anyio.run(server.call_tool, "list_folders", {})
     anyio.run(server.call_tool, "list_folders", {"name": "Projects", "depth": 0})
     assert requests == [("Projects", 10), (None, 2), ("Projects", 0)]
+
+
+def test_inbox_rule_schema_explains_folder_ids(client, settings) -> None:
+    server = build_mcp_server(settings=settings, client=client)
+    tools = {tool.name: tool for tool in anyio.run(server.list_tools)}
+    create = tools["create_inbox_rule"]
+    actions = create.inputSchema["$defs"]["CreateInboxRuleActions"]["properties"]
+    assert "list_folders" in actions["move_to_folder"]["description"]
+    response = InboxRule.model_json_schema()["$defs"]["InboxRuleActions"]["properties"]
+    assert "description" not in response["move_to_folder"]
+
+
+def test_folder_request_fields_share_lookup_guidance(client, settings) -> None:
+    server = build_mcp_server(settings=settings, client=client)
+    tools = {tool.name: tool.inputSchema["properties"] for tool in anyio.run(server.list_tools)}
+    for tool, field in (
+        ("get_thread", "folders"),
+        ("list_categories", "folders"),
+        ("list_folders", "parent"),
+        ("create_folder", "parent"),
+        ("rename_folder", "folder"),
+        ("delete_folder", "folder"),
+        ("search_emails", "folder"),
+        ("move_emails", "folder"),
+        ("copy_emails", "folder"),
+    ):
+        description = tools[tool][field]["description"]
+        assert "list_folders" in description and "Inbox/Projects" in description
 
 
 def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:

@@ -195,12 +195,20 @@ class GetEmailsRequest(ExchangeModel):
     include_headers: bool = False
 
 
+_FOLDER = (
+    "Use the folder ID from list_folders, a top-level name, a well-known name such as "
+    "'inbox', or a relative path such as 'Inbox/Projects'."
+)
+
+
 class GetThreadRequest(ExchangeModel):
     id: str | None = None
     conversation_id: str | None = None
-    #: Sent is included by default: replies written from this mailbox live there,
-    #: and a thread missing our own half of it is not useful.
-    folders: list[str] = Field(default_factory=lambda: ["inbox", "sent"], min_length=1)
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox", "sent"],
+        min_length=1,
+        description="Defaults to Inbox and Sent Items to include your replies. " + _FOLDER,
+    )
     limit: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
@@ -288,7 +296,6 @@ class InboxRuleConditions(ExchangeModel):
 
 
 class InboxRuleActions(ExchangeModel):
-    #: Folder name, path or id, resolved the same way move_emails resolves it.
     move_to_folder: str | None = None
     assign_categories: list[str] = Field(default_factory=list)
     mark_as_read: bool | None = None
@@ -312,6 +319,7 @@ class CreateInboxRuleConditions(InboxRuleConditions):
 
 
 class CreateInboxRuleActions(InboxRuleActions):
+    move_to_folder: str | None = Field(default=None, description=_FOLDER)
     forward_to: list[EmailStr] = Field(default_factory=list)
 
 
@@ -414,7 +422,7 @@ class DeleteAttachmentRequest(ExchangeModel):
 
 class BulkMoveEmailsRequest(ExchangeModel):
     ids: list[str] = Field(min_length=1, max_length=500)
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
 
 
 class BulkDeleteEmailsRequest(ExchangeModel):
@@ -445,7 +453,11 @@ class BulkResult(ExchangeModel):
 
 
 class ListCategoriesRequest(ExchangeModel):
-    folders: list[str] = Field(default_factory=lambda: ["inbox"], min_length=1)
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox"],
+        min_length=1,
+        description="Folders to sample if the master category list is unavailable. " + _FOLDER,
+    )
     limit: int = Field(default=200, ge=1, le=1000)
 
 
@@ -458,7 +470,9 @@ class CategoryUsage(ExchangeModel):
 
 
 class ListFoldersRequest(ExchangeModel):
-    parent: str | None = None
+    parent: str | None = Field(
+        default=None, description="Starting folder (default: mailbox root). " + _FOLDER
+    )
     name: str | None = Field(
         default=None,
         min_length=1,
@@ -480,16 +494,16 @@ class ListFoldersRequest(ExchangeModel):
 
 class CreateFolderRequest(ExchangeModel):
     name: str = Field(min_length=1)
-    parent: str | None = "inbox"
+    parent: str | None = Field(default="inbox", description="Defaults to Inbox. " + _FOLDER)
 
 
 class RenameFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
     name: str = Field(min_length=1)
 
 
 class DeleteFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
     hard_delete: bool = False
 
 
@@ -537,7 +551,7 @@ class SendDraftRequest(ExchangeModel):
 class SearchEmailsRequest(ExchangeModel):
     folder: str = Field(
         default="inbox",
-        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders.",
+        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders. " + _FOLDER,
     )
     query: str | None = Field(default=None, min_length=1)
     aqs: str | None = Field(default=None, min_length=1)
