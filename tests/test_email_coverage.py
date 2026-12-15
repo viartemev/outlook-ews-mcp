@@ -427,6 +427,65 @@ def test_list_folders_reports_children_to_the_requested_depth(settings) -> None:
     assert result[0].children[0].name == "Leaf"
 
 
+def test_list_folders_name_search_reaches_nested_matches_from_mailbox_root(settings) -> None:
+    nested = FakeFolder(name="Projects")
+    nested.id = "nested"
+    projects = FakeFolder(name="Projects", children=[nested])
+    projects.id = "outer"
+    inbox = FakeFolder(name="Inbox", children=[projects])
+    store = FakeFolder(name="Top of Information Store", children=[inbox])
+    root = FakeFolder(name="root", children=[store])
+    nested.parent, projects.parent, inbox.parent, store.parent = projects, inbox, store, root
+    backend = _backend(settings, folder=inbox, root=root)
+
+    matches = backend.list_folders(ListFoldersRequest(name="Projects"))
+    path = "root/Top of Information Store/Inbox/Projects"
+    assert [(f.id, f.path, f.children) for f in matches] == [
+        ("outer", path, []),
+        ("nested", f"{path}/Projects", []),
+    ]
+    assert backend.list_folders(ListFoldersRequest(name="Projects", depth=2)) == []
+    assert backend.list_folders(ListFoldersRequest(name="Projects", depth=3)) == matches[:1]
+    [top] = backend.list_folders(ListFoldersRequest())
+    assert [(f.name, f.children) for f in top.children] == [("Inbox", [])]
+
+
+def test_list_folders_by_name_returns_all_exact_matches_with_paths(settings) -> None:
+    nested = FakeFolder(name="Projects", children=[FakeFolder(name="Private")])
+    nested.id = "nested"
+    parent = FakeFolder(name="Work", children=[nested])
+    nested.parent = parent
+    direct = FakeFolder(name="PROJECTS")
+    direct.id = "direct"
+    inbox = FakeFolder(name="Inbox", children=[direct, parent, FakeFolder(name="Projects 2")])
+    direct.parent = parent.parent = inbox
+    backend = _backend(settings, folder=inbox)
+
+    folders = backend.list_folders(ListFoldersRequest(parent="inbox", name="projects", depth=3))
+
+    assert [(f.id, f.path, f.children) for f in folders] == [
+        ("direct", "Inbox/PROJECTS", []),
+        ("nested", "Inbox/Work/Projects", []),
+    ]
+
+
+def test_list_folders_by_name_respects_depth_and_parent(settings) -> None:
+    target = FakeFolder(name="Планы")
+    child = FakeFolder(name="Work", children=[target])
+    inbox = FakeFolder(name="Inbox", children=[child])
+    backend = _backend(settings, folder=inbox, root=FakeFolder(children=[target]))
+
+    def names(name, depth):
+        request = ListFoldersRequest(parent="inbox", name=name, depth=depth)
+        return [f.name for f in backend.list_folders(request)]
+
+    assert names("планы", 1) == []
+    assert names("планы", 2) == ["Планы"]
+    assert names("Inbox", 0) == ["Inbox"]
+    assert names("Work", 0) == []
+    assert names("Inbox", 1) == []
+
+
 def test_create_folder_maps_a_save_failure(settings, monkeypatch) -> None:
     import outlook_mcp.exchange_client.email as email_module
 

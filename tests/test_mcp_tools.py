@@ -140,6 +140,30 @@ def test_build_mcp_server_registers_typed_tools(client, settings) -> None:
     assert read["ids"]["maxItems"] == 50
 
 
+def test_list_folders_exposes_and_applies_name_filter(client, settings, monkeypatch) -> None:
+    requests = []
+    list_folders = client.backend.list_folders
+
+    def capture(request):
+        requests.append((request.name, request.depth))
+        return list_folders(request)
+
+    monkeypatch.setattr(client.backend, "list_folders", capture)
+    server = build_mcp_server(settings=settings, client=client)
+    tool = next(t for t in anyio.run(server.list_tools) if t.name == "list_folders")
+    fields = tool.inputSchema["properties"]
+    assert "default 2" in fields["depth"]["description"]
+    assert "10" in fields["depth"]["description"]
+    assert "case-insensitive" in fields["name"]["description"]
+
+    result = anyio.run(server.call_tool, "list_folders", {"name": "Projects"})
+    assert not result.isError
+    assert result.structuredContent == {"result": []}
+    anyio.run(server.call_tool, "list_folders", {})
+    anyio.run(server.call_tool, "list_folders", {"name": "Projects", "depth": 0})
+    assert requests == [("Projects", 10), (None, 2), ("Projects", 0)]
+
+
 def test_state_replacing_tools_are_marked_destructive(client, settings) -> None:
     server = build_mcp_server(settings=settings, client=client)
 

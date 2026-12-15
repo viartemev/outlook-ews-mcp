@@ -97,7 +97,7 @@ that never modify the mailbox — they get more concurrency (see
 | `mark_emails` | Set read state, importance or follow-up flag for one or more email IDs | |
 | `categorize_emails` | Set, add or remove Outlook categories for one or more email IDs | |
 | `list_categories` | List categories in use with counts, sampled from recent messages (not the mailbox master category list) | ✅ |
-| `list_folders` | List mailbox folders | ✅ |
+| `list_folders` | List a tree (default `depth=2`) or pass `name` for all exact, case-insensitive matches (default `depth=10`). Both start at the mailbox root unless you set `parent`. Choose by path and use the ID for other tools. | ✅ |
 | `create_folder` | Create a mailbox folder | |
 | `rename_folder` | Rename a folder — refuses built-in folders (Inbox, Sent Items, Calendar, ...) | |
 | `delete_folder` | Delete a folder and everything in it — refuses built-in folders | |

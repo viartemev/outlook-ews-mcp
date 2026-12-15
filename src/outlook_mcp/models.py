@@ -459,7 +459,23 @@ class CategoryUsage(ExchangeModel):
 
 class ListFoldersRequest(ExchangeModel):
     parent: str | None = None
-    depth: int = Field(default=2, ge=0, le=10)
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Exact folder name, case-insensitive. Returns a flat list of all matches within "
+            "the requested depth, without unrelated folders or subtrees."
+        ),
+    )
+    depth: int = Field(
+        default_factory=lambda data: 10 if data["name"] is not None else 2,
+        ge=0,
+        le=10,
+        description=(
+            "Levels below parent (default 2 for the tree, 10 when filtering by name). "
+            "Use 1 for direct children or 0 for the parent itself."
+        ),
+    )
 
 
 class CreateFolderRequest(ExchangeModel):

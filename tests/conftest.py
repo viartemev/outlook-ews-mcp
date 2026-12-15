@@ -230,6 +230,8 @@ class FakeExchangeBackend:
         ]
 
     def list_folders(self, request: ListFoldersRequest) -> list[FolderInfo]:
+        if request.name is not None and request.name.casefold() != "inbox":
+            return []
         return [
             FolderInfo(
                 id="folder-inbox",

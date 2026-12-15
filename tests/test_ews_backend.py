@@ -1968,8 +1968,9 @@ def test_search_emails_maps_error_raised_while_walking_folders(settings) -> None
         backend.search_emails(SearchEmailsRequest(query="hello", folder="all"))
 
 
-def test_list_folders_maps_error_raised_while_walking_children(settings) -> None:
-    """Regression guard: the recursive folder walk in _to_folder_info ran outside
+@pytest.mark.parametrize("name", [None, "Projects"])
+def test_list_folders_maps_error_raised_while_walking_children(settings, name) -> None:
+    """Regression guard: the recursive folder walk ran outside
     any try/except, so a failure partway through (e.g. auth expiring mid-walk)
     escaped as a raw exchangelib exception instead of an APIError."""
     from outlook_mcp.models import ListFoldersRequest
@@ -1984,4 +1985,4 @@ def test_list_folders_maps_error_raised_while_walking_children(settings) -> None
     backend._account = SimpleNamespace(root=PoisonChildren())
 
     with pytest.raises(AuthFailedError):
-        backend.list_folders(ListFoldersRequest(parent="root", depth=2))
+        backend.list_folders(ListFoldersRequest(parent="root", depth=2, name=name))

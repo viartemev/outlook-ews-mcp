@@ -263,7 +263,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "list_folders",
-        "List mailbox folders",
+        "List the mailbox folder tree or filter by name. Use the slash-separated display "
+        "path to distinguish matches and the folder ID for subsequent operations.",
         list_folders,
         request_model=models.ListFoldersRequest,
         response_model=list[models.FolderInfo],
