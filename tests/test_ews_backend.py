@@ -26,7 +26,7 @@ from exchangelib.items import HARD_DELETE, MOVE_TO_DELETED_ITEMS, MeetingRequest
 from exchangelib.properties import DistinguishedFolderId
 from exchangelib.restriction import Q, Restriction
 from exchangelib.services import FindFolder, GetFolder
-from exchangelib.util import to_xml
+from exchangelib.util import create_element, to_xml
 from exchangelib.version import EXCHANGE_2016, Version
 
 import outlook_mcp.exchange_client.base as exchange_client_base
@@ -883,21 +883,26 @@ def shared_folder_backend(settings, monkeypatch, folder_account):
         requested.extend(f.id for f in items)
         yield from _folder_response("AAA=/BBB==", "Sub")
 
-    def find_folders(self, payload_func, folders, depth, max_items, **kwargs):
-        [start] = folders
-        payload = payload_func(folders=folders, depth=depth, **kwargs)
+    def find_pages(self, payload_func, kwargs, expected_message_count):
+        [start] = kwargs["folders"]
+        # The real pager has already keyed its state by this folder.
+        original_hash = hash(start)
+        payload = payload_func(**kwargs)
+        assert hash(start) == original_hash
         match = payload.find(".//{*}Contains")
         assert match is not None
         assert match.get("ContainmentMode") == "FullString"
         assert match.get("ContainmentComparison") == "IgnoreCase"
         name = match.find("{*}Constant").get("Value")
-        requested.append((start.to_id().id, depth, name))
+        requested.append((start.to_id().id, payload.get("Traversal"), name))
         if start.id == "AAA=/BBB==":
-            return
-        yield from _folder_response("AAA=/BBB==", "Sub")
+            return [(None, None)]
+        page = create_element("m:RootFolder")
+        page.append(_folder_response("AAA=/BBB==", "Sub"))
+        return [(page, None)]
 
     monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
-    monkeypatch.setattr(FindFolder, "_paged_call", find_folders)
+    monkeypatch.setattr(FindFolder, "_get_pages", find_pages)
     return backend, requested
 
 

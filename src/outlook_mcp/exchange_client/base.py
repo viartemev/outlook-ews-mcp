@@ -428,6 +428,9 @@ class BaseEWSBackend:
                 # Account.inbox and peers load the mailbox root first. A delegate
                 # may only have FindFolder access under the shared folder itself.
                 current = folder_cls(root=Root(account=account))
+                # to_id() sets the distinguished ID lazily, changing the hash.
+                # FindFolder uses the folder as a dict key before serializing it.
+                current.to_id()
                 for part in parts[1:]:
                     children = SingleFolderQuerySet(account=account, folder=current).depth(SHALLOW)
                     try:
