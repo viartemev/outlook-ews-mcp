@@ -36,6 +36,7 @@ from outlook_mcp.errors import APIError, AuthFailedError, NotFoundError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
     ActionResult,
+    CreateFolderRequest,
     DeleteContactRequest,
     DeleteFolderRequest,
     FindFreeSlotsRequest,
@@ -862,9 +863,8 @@ def test_resolve_folder_by_id_uses_targeted_lookup_not_full_walk(
     assert (result.id, result.name, result.changekey) == ("AAA=", "Projects", "ck")
 
 
-def test_shared_folder_by_id_and_path_with_no_root_access(
-    settings, monkeypatch, folder_account
-) -> None:
+@pytest.fixture
+def shared_folder_backend(settings, monkeypatch, folder_account):
     class Delegate(SimpleNamespace):
         @property
         def root(self):
@@ -894,6 +894,12 @@ def test_shared_folder_by_id_and_path_with_no_root_access(
 
     monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
     monkeypatch.setattr(FindFolder, "_paged_call", find_folders)
+    return backend, requested
+
+
+def test_shared_folder_by_id_and_path_with_no_root_access(shared_folder_backend) -> None:
+    backend, requested = shared_folder_backend
+    account = backend.account
     by_id = backend._resolve_folder("AAA=/BBB==")
     assert by_id.account is account
     assert by_id.name == "Sub"
@@ -908,6 +914,22 @@ def test_shared_folder_by_id_and_path_with_no_root_access(
     with pytest.raises(APIError) as excinfo:
         backend.delete_folder(DeleteFolderRequest(folder="AAA=/BBB=="))
     assert excinfo.value.code == "permission_denied"
+
+
+@pytest.mark.parametrize("parent", ["AAA=/BBB==", "Inbox/Sub"])
+def test_create_folder_requires_hierarchy_before_save(
+    shared_folder_backend, monkeypatch, parent
+) -> None:
+    backend, requested = shared_folder_backend
+
+    def unexpected_save(self):
+        pytest.fail("save can write to Exchange before updating the folder cache")
+
+    monkeypatch.setattr(Folder, "save", unexpected_save)
+    with pytest.raises(APIError) as excinfo:
+        backend.create_folder(CreateFolderRequest(parent=parent, name="Child"))
+    assert excinfo.value.code == "permission_denied"
+    assert len(requested) == 1
 
 
 def test_resolve_folder_by_id_containing_slash_is_not_treated_as_path(

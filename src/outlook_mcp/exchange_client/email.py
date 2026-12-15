@@ -35,7 +35,7 @@ from exchangelib.items import (
 )
 from exchangelib.properties import ConversationId, ItemId
 
-from ..errors import APIError, NotFoundError
+from ..errors import APIError, NotFoundError, PermissionDeniedError
 from ..mentions import render_mentions
 from ..models import (
     ActionResult,
@@ -1205,8 +1205,14 @@ class EmailOperationsMixin(BaseEWSBackend):
 
     def create_folder(self, request: CreateFolderRequest) -> ActionResult:
         parent = self._resolve_folder(request.parent)
-        folder = Folder(parent=parent, name=request.name)
         with self._ews_errors():
+            # Delegate lookups can use an unresolved root for parsing, but
+            # save() needs the hierarchy to update its cache after CreateFolder.
+            if parent.root.id is None:
+                raise PermissionDeniedError(
+                    "creating a folder requires access to the mailbox hierarchy"
+                )
+            folder = Folder(parent=parent, name=request.name)
             folder.save()
             return ActionResult(
                 id=getattr(folder, "id", ""), status="created", path=self._folder_path(folder)

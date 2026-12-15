@@ -110,9 +110,10 @@ that never modify the mailbox — they get more concurrency (see
 | `get_attachment` | Save an attachment to disk | |
 
 If only a subfolder is shared, use its EWS ID or a path such as `Inbox/Projects`.
-Path lookup requires permission to list children at each step. Listing the whole
-mailbox and checking for protected folders before a rename or deletion require
-access to the mailbox hierarchy.
+Path lookup requires permission to list children at each step. `list_folders`
+with `depth > 0` needs access to the mailbox hierarchy even when you specify
+`parent="Inbox/Projects"`. Creating, renaming and deleting folders also require
+hierarchy access.
 
 For a short digest of mail addressed directly to the mailbox owner, start with
 `search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave

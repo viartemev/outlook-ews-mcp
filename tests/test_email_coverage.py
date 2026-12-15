@@ -498,7 +498,9 @@ def test_create_folder_maps_a_save_failure(settings, monkeypatch) -> None:
             raise ErrorAccessDenied("no rights here")
 
     monkeypatch.setattr(email_module, "Folder", ExplodingFolder)
-    backend = _backend(settings, folder=FakeFolder())
+    parent = FakeFolder()
+    parent.root = SimpleNamespace(id="root")
+    backend = _backend(settings, folder=parent)
 
     with pytest.raises(APIError) as excinfo:
         backend.create_folder(CreateFolderRequest(name="X", parent="inbox"))
