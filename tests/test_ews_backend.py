@@ -886,7 +886,11 @@ def shared_folder_backend(settings, monkeypatch, folder_account):
     def find_folders(self, payload_func, folders, depth, max_items, **kwargs):
         [start] = folders
         payload = payload_func(folders=folders, depth=depth, **kwargs)
-        name = payload.find(".//{*}Constant").get("Value")
+        match = payload.find(".//{*}Contains")
+        assert match is not None
+        assert match.get("ContainmentMode") == "FullString"
+        assert match.get("ContainmentComparison") == "IgnoreCase"
+        name = match.find("{*}Constant").get("Value")
         requested.append((start.to_id().id, depth, name))
         if start.id == "AAA=/BBB==":
             return
@@ -904,10 +908,11 @@ def test_shared_folder_by_id_and_path_with_no_root_access(shared_folder_backend)
     assert by_id.account is account
     assert by_id.name == "Sub"
     assert requested == ["AAA=/BBB=="]
-    by_path = backend._resolve_folder("Inbox/Sub")
+    by_path = backend._resolve_folder("inbox/sub")
     assert by_path.id == by_id.id
+    assert by_path.name == "Sub"
     assert by_path.account is account
-    assert requested == ["AAA=/BBB==", ("inbox", "Shallow", "Sub")]
+    assert requested == ["AAA=/BBB==", ("inbox", "Shallow", "sub")]
     with pytest.raises(NotFoundError):
         backend._resolve_folder("Inbox/Sub/Missing")
     assert requested[-1] == ("AAA=/BBB==", "Shallow", "Missing")

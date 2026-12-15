@@ -433,7 +433,7 @@ class BaseEWSBackend:
                     try:
                         current = children.only(
                             "name", "parent_folder_id", "total_count", "unread_count"
-                        ).get(name=part)
+                        ).get(name__iexact=part)
                     except DoesNotExist as exc:
                         raise NotFoundError("/".join(parts)) from exc
                 return current
