@@ -1202,15 +1202,18 @@ class EmailOperationsMixin(BaseEWSBackend):
             )
 
     def _ensure_not_distinguished(self, folder: Folder, *, action: str) -> None:
-        # Exchange refuses server-side too (ErrorDeleteDistinguishedFolder), but a
-        # client-side check gives a clearer message and also covers rename, which
-        # the server otherwise allows even for folders like Inbox or Calendar.
-        if getattr(folder, "is_distinguished", False):
-            raise APIError(
-                "validation_error",
-                f"cannot {action} a distinguished folder (e.g. Inbox, Sent Items, Calendar)",
-                details=[{"field": "folder", "reason": "folder is distinguished"}],
-            )
+        # GetFolder by ID can omit DistinguishedFolderId. The hierarchy retains
+        # it by ID, whereas the parsed folder class may just reflect its name.
+        if not folder.is_distinguished:
+            with self._ews_errors(item_id=folder.id):
+                cached = self.account.root.get_folder(folder)
+            if cached is None or not cached.is_distinguished:
+                return
+        raise APIError(
+            "validation_error",
+            f"cannot {action} a distinguished folder (e.g. Inbox, Sent Items, Calendar)",
+            details=[{"field": "folder", "reason": "folder is distinguished"}],
+        )
 
     def rename_folder(self, request: RenameFolderRequest) -> ActionResult:
         folder = self._resolve_folder(request.folder)

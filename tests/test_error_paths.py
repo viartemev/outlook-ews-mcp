@@ -158,7 +158,7 @@ def test_get_folder_by_id_treats_an_error_element_as_no_match(settings, monkeypa
             yield ErrorAccessDenied("not yours")
 
     monkeypatch.setattr(base_module, "FolderCollection", ElementError)
-    backend = _backend(settings)
+    backend = _backend(settings, root=_FOLDER)
     assert backend._get_folder_by_id("AAA=") is None
 
     class CallFails:

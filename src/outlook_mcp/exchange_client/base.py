@@ -453,26 +453,22 @@ class BaseEWSBackend:
         return candidates
 
     def _get_folder_by_id(self, folder_id: str) -> Folder | None:
-        """Resolve a folder by EWS id with a single targeted GetFolder call.
+        """Resolve a folder by EWS id with a targeted GetFolder call.
 
         Deliberately avoids account.root.walk(), which recurses through every
         folder in the mailbox and does not scale on accounts with large folder
         trees (see issue #5).
         """
-        try:
-            resolved = list(
-                FolderCollection(account=self.account, folders=[Folder(id=folder_id)]).resolve()
-            )
-        except ResponseMessageError:
-            # A scoped EWS response fault about this specific id (malformed, not
-            # found, ...) -- safe to treat as "not an id" and fall through to a
-            # path-based lookup.
-            return None
-        except Exception as exc:
-            # A failure of the GetFolder call itself (auth, network, throttling) is not
-            # scoped to this one id and must propagate rather than fall through to a
-            # path-based lookup that can only ever produce a misleading not_found.
-            raise self._map_exception(exc, item_id=folder_id) from exc
+        with self._ews_errors(item_id=folder_id):
+            account = self.account
+            # GetFolder parses the response against the requested folder's root.
+            # Resolving the root can itself fail independently of the supplied id.
+            folder = Folder(root=account.root, id=folder_id)
+            try:
+                resolved = list(FolderCollection(account=account, folders=[folder]).resolve())
+            except ResponseMessageError:
+                # Only a fault for the candidate id should trigger a path lookup.
+                return None
         for item in resolved:
             if item is None or isinstance(item, Exception):
                 return None
