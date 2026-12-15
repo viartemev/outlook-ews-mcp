@@ -334,15 +334,19 @@ class InboxRule(ExchangeModel):
     actions: InboxRuleActions = Field(default_factory=InboxRuleActions)
 
 
+_RULE_BLOB = (
+    "Remove the desktop Outlook rule blob (default true). This can delete rules created "
+    "in Outlook. With false, Exchange may reject the change."
+)
+
+
 class CreateInboxRuleRequest(ExchangeModel):
     display_name: str = Field(min_length=1)
     priority: int = Field(default=1, ge=1)
     is_enabled: bool = True
     conditions: CreateInboxRuleConditions
     actions: CreateInboxRuleActions
-    #: EWS documented behaviour: managing rules over EWS removes the client-side
-    #: rule blob that desktop Outlook keeps, which can wipe rules created there.
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_rule(self) -> CreateInboxRuleRequest:
@@ -360,7 +364,7 @@ class UpdateInboxRuleRequest(ExchangeModel):
     #: action the subset does not model.
     is_enabled: bool | None = None
     priority: int | None = Field(default=None, ge=1)
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_update(self) -> UpdateInboxRuleRequest:
@@ -371,7 +375,7 @@ class UpdateInboxRuleRequest(ExchangeModel):
 
 class DeleteInboxRuleRequest(ExchangeModel):
     id: str
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
 
 class DelegatePermissionLevels(ExchangeModel):

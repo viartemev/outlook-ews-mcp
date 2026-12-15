@@ -70,15 +70,15 @@ that never modify the mailbox — they get more concurrency (see
 | `get_mailbox_info` | Get mailbox metadata | ✅ |
 | `list_delegates` | List mailbox delegates and their folder permission levels — read-only because `exchangelib` has no delegate write support | ✅ |
 | `list_inbox_rules` | List server-side inbox rules | ✅ |
-| `create_inbox_rule` | Create a server-side inbox rule, e.g. "from this sender → move to folder" | |
+| `create_inbox_rule` | Create a server-side rule. A successful response has `id: null`. Use `list_inbox_rules` to find the ID if needed. | |
 | `update_inbox_rule` | Enable/disable a rule or change its priority (other fields aren't updatable here) | |
 | `delete_inbox_rule` | Delete a server-side inbox rule by id | |
 | `get_out_of_office` | Get the out-of-office (automatic reply) settings | ✅ |
 | `set_out_of_office` | Turn automatic replies off, on, or schedule a start/end window | |
 
-> ⚠️ `create_inbox_rule` / `update_inbox_rule` / `delete_inbox_rule` manage rules over
-> EWS, which removes the client-side rule blob desktop Outlook keeps — this can wipe
-> rules a user created in Outlook itself. This is documented EWS behavior, not a bug here.
+> ⚠️ `create_inbox_rule`, `update_inbox_rule` and `delete_inbox_rule` default to
+> `remove_outlook_rule_blob=true`. This can delete rules created in desktop Outlook.
+> With `false`, Exchange may reject the change.
 
 ### Email
 

@@ -165,7 +165,7 @@ def test_list_folders_exposes_and_applies_name_filter(client, settings, monkeypa
     assert requests == [("Projects", 10), (None, 2), ("Projects", 0)]
 
 
-def test_inbox_rule_schema_explains_folder_ids(client, settings) -> None:
+def test_inbox_rule_schema_explains_folder_ids_and_write_effects(client, settings) -> None:
     server = build_mcp_server(settings=settings, client=client)
     tools = {tool.name: tool for tool in anyio.run(server.list_tools)}
     create = tools["create_inbox_rule"]
@@ -173,6 +173,13 @@ def test_inbox_rule_schema_explains_folder_ids(client, settings) -> None:
     assert "list_folders" in actions["move_to_folder"]["description"]
     response = InboxRule.model_json_schema()["$defs"]["InboxRuleActions"]["properties"]
     assert "description" not in response["move_to_folder"]
+    assert "id: null" in create.description
+    assert "list_inbox_rules" in create.description
+    for action in ("create", "update", "delete"):
+        fields = tools[f"{action}_inbox_rule"].inputSchema["properties"]
+        warning = fields["remove_outlook_rule_blob"]["description"]
+        assert "default true" in warning
+        assert "desktop Outlook" in warning
 
 
 def test_folder_request_fields_share_lookup_guidance(client, settings) -> None:
