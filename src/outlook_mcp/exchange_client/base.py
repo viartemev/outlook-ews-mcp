@@ -45,10 +45,22 @@ from exchangelib.errors import (
     UnknownTimeZone,
 )
 from exchangelib.ewsdatetime import EWSDateTime
-from exchangelib.folders import FolderCollection
+from exchangelib.folders import (
+    Calendar,
+    Contacts,
+    DeletedItems,
+    Drafts,
+    FolderCollection,
+    Inbox,
+    JunkEmail,
+    Root,
+    SentItems,
+)
+from exchangelib.folders.queryset import SHALLOW, SingleFolderQuerySet
 from exchangelib.items import Item
 from exchangelib.properties import ItemId
 from exchangelib.protocol import BaseProtocol, FailFast
+from exchangelib.queryset import DoesNotExist
 from exchangelib.version import Build, Version
 
 from .. import telemetry
@@ -117,21 +129,21 @@ _active_timezone_fallback: ContextVar[str | None] = ContextVar(
     "_active_timezone_fallback", default=None
 )
 
-#: Folder names callers may use for well-known folders -> the Account attribute
-#: that resolves them. Looked up one at a time: each attribute is its own
+#: Well-known names map to the Account attribute and the class for a direct
+#: shared-folder query. Looked up one at a time: each attribute is its own
 #: GetFolder round trip on first access, and resolving all of them up front made
 #: "inbox" cost seven extra requests -- and fail outright on a delegate mailbox
 #: where any one of those folders is not shared.
 _BUILTIN_FOLDERS = {
-    "inbox": "inbox",
-    "sent": "sent",
-    "sentitems": "sent",
-    "drafts": "drafts",
-    "deleted": "trash",
-    "trash": "trash",
-    "junk": "junk",
-    "calendar": "calendar",
-    "contacts": "contacts",
+    "inbox": ("inbox", Inbox),
+    "sent": ("sent", SentItems),
+    "sentitems": ("sent", SentItems),
+    "drafts": ("drafts", Drafts),
+    "deleted": ("trash", DeletedItems),
+    "trash": ("trash", DeletedItems),
+    "junk": ("junk", JunkEmail),
+    "calendar": ("calendar", Calendar),
+    "contacts": ("contacts", Contacts),
 }
 
 
@@ -363,8 +375,6 @@ class BaseEWSBackend:
         if not value or value == "root":
             return account.root
         normalized = value.strip("/").lower()
-        if normalized in _BUILTIN_FOLDERS:
-            return self._builtin_folder(account, normalized)
         if normalized == "archive":
             # "Archive" most commonly means the user's named Archive folder under
             # Top of Information Store, not the separate personal-archive mailbox
@@ -381,41 +391,53 @@ class BaseEWSBackend:
             except Exception as exc:
                 raise self._map_exception(exc) from exc
 
+        parts = [segment for segment in value.strip("/").split("/") if segment]
+        if not parts:
+            return account.root
+        prefix = parts[0].lower()
+        if prefix in _BUILTIN_FOLDERS:
+            found = self._builtin_path(account, parts)
+            if found is not None:
+                return found
+
         by_id = self._get_folder_by_id(value)
         if by_id is not None:
             return by_id
 
-        parts = [segment for segment in value.strip("/").split("/") if segment]
-        if not parts:
-            return account.root
-
-        # A name or path may start at a well-known folder ("Inbox/Projects") or at
-        # the mailbox top level ("Projects"). Neither lives under account.root,
-        # whose children are Top of Information Store plus dozens of hidden system
-        # folders -- user folders hang off TOIS itself.
-        candidates: list[tuple[Folder, list[str]]] = []
-        if parts[0].lower() in _BUILTIN_FOLDERS:
-            candidates.append((self._builtin_folder(account, parts[0].lower()), parts[1:]))
-        if parts[0].lower() == "archive":
+        if prefix == "archive":
             named = self._find_named_folder(parts[0])
             if named is not None:
-                candidates.append((named, parts[1:]))
-        try:
-            candidates.append((account.root.tois, parts))
-        except Exception:
-            # Not every mailbox exposes TOIS, or grants access to it.
-            logger.debug("Top of Information Store is unavailable; falling back to root")
-        candidates.append((account.root, parts))
+                found = self._walk_child_folders(named, parts[1:])
+                if found is not None:
+                    return found
 
-        for start, remainder in candidates:
-            found = self._walk_child_folders(start, remainder)
+        for start in self._tois_candidates():
+            found = self._walk_child_folders(start, parts)
             if found is not None:
                 return found
         raise NotFoundError(value)
 
-    def _builtin_folder(self, account: Account, name: str) -> Folder:
+    def _builtin_path(self, account: Account, parts: list[str]) -> Folder | None:
+        attr, folder_cls = _BUILTIN_FOLDERS[parts[0].lower()]
         with self._ews_errors():
-            return getattr(account, _BUILTIN_FOLDERS[name])
+            try:
+                start = getattr(account, attr)
+            except ErrorAccessDenied:
+                if len(parts) == 1:
+                    raise
+                # Account.inbox and peers load the mailbox root first. A delegate
+                # may only have FindFolder access under the shared folder itself.
+                current = folder_cls(root=Root(account=account))
+                for part in parts[1:]:
+                    children = SingleFolderQuerySet(account=account, folder=current).depth(SHALLOW)
+                    try:
+                        current = children.only(
+                            "name", "parent_folder_id", "total_count", "unread_count"
+                        ).get(name=part)
+                    except DoesNotExist as exc:
+                        raise NotFoundError("/".join(parts)) from exc
+                return current
+            return start if len(parts) == 1 else self._walk_child_folders(start, parts[1:])
 
     def _walk_child_folders(self, start: Folder, parts: list[str]) -> Folder | None:
         current = start
@@ -443,13 +465,14 @@ class BaseEWSBackend:
         return None
 
     def _tois_candidates(self) -> list[Folder]:
-        account = self.account
+        with self._ews_errors():
+            root = self.account.root
         candidates: list[Folder] = []
         try:
-            candidates.append(account.root.tois)
+            candidates.append(root.tois)
         except Exception:
             logger.debug("Top of Information Store is unavailable; falling back to root")
-        candidates.append(account.root)
+        candidates.append(root)
         return candidates
 
     def _get_folder_by_id(self, folder_id: str) -> Folder | None:
@@ -461,9 +484,13 @@ class BaseEWSBackend:
         """
         with self._ews_errors(item_id=folder_id):
             account = self.account
-            # GetFolder parses the response against the requested folder's root.
-            # Resolving the root can itself fail independently of the supplied id.
-            folder = Folder(root=account.root, id=folder_id)
+            # Parsing needs a root bound to the account, even for delegates who
+            # can read the target folder but cannot fetch the mailbox root.
+            try:
+                root = account.root
+            except ErrorAccessDenied:
+                root = Root(account=account)
+            folder = Folder(root=root, id=folder_id)
             try:
                 resolved = list(FolderCollection(account=account, folders=[folder]).resolve())
             except ResponseMessageError:

@@ -109,6 +109,11 @@ that never modify the mailbox — they get more concurrency (see
 | `delete_attachment` | Remove one attachment from a message by id | |
 | `get_attachment` | Save an attachment to disk | |
 
+If only a subfolder is shared, use its EWS ID or a path such as `Inbox/Projects`.
+Path lookup requires permission to list children at each step. Listing the whole
+mailbox and checking for protected folders before a rename or deletion require
+access to the mailbox hierarchy.
+
 For a short digest of mail addressed directly to the mailbox owner, start with
 `search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave
 `since` and `before` unset to cover any date. Use `preview_chars: 300–500` if

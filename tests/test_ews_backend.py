@@ -25,7 +25,7 @@ from exchangelib.folders import Calendar, Folder, Inbox, Root
 from exchangelib.items import HARD_DELETE, MOVE_TO_DELETED_ITEMS, MeetingRequest
 from exchangelib.properties import DistinguishedFolderId
 from exchangelib.restriction import Q, Restriction
-from exchangelib.services import GetFolder
+from exchangelib.services import FindFolder, GetFolder
 from exchangelib.util import to_xml
 from exchangelib.version import EXCHANGE_2016, Version
 
@@ -860,6 +860,54 @@ def test_resolve_folder_by_id_uses_targeted_lookup_not_full_walk(
     assert requested == ["AAA="]
     assert result.account is folder_account
     assert (result.id, result.name, result.changekey) == ("AAA=", "Projects", "ck")
+
+
+def test_shared_folder_by_id_and_path_with_no_root_access(
+    settings, monkeypatch, folder_account
+) -> None:
+    class Delegate(SimpleNamespace):
+        @property
+        def root(self):
+            raise ErrorAccessDenied("root not shared")
+
+        @property
+        def inbox(self):
+            return self.root.get_default_folder(Inbox)
+
+    backend = EWSExchangeBackend(settings)
+    account = Delegate(**vars(folder_account))
+    backend._account = account
+    requested = []
+
+    def get_folders(self, payload_func, items, **kwargs):
+        requested.extend(f.id for f in items)
+        yield from _folder_response("AAA=/BBB==", "Sub")
+
+    def find_folders(self, payload_func, folders, depth, max_items, **kwargs):
+        [start] = folders
+        payload = payload_func(folders=folders, depth=depth, **kwargs)
+        name = payload.find(".//{*}Constant").get("Value")
+        requested.append((start.to_id().id, depth, name))
+        if start.id == "AAA=/BBB==":
+            return
+        yield from _folder_response("AAA=/BBB==", "Sub")
+
+    monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
+    monkeypatch.setattr(FindFolder, "_paged_call", find_folders)
+    by_id = backend._resolve_folder("AAA=/BBB==")
+    assert by_id.account is account
+    assert by_id.name == "Sub"
+    assert requested == ["AAA=/BBB=="]
+    by_path = backend._resolve_folder("Inbox/Sub")
+    assert by_path.id == by_id.id
+    assert by_path.account is account
+    assert requested == ["AAA=/BBB==", ("inbox", "Shallow", "Sub")]
+    with pytest.raises(NotFoundError):
+        backend._resolve_folder("Inbox/Sub/Missing")
+    assert requested[-1] == ("AAA=/BBB==", "Shallow", "Missing")
+    with pytest.raises(APIError) as excinfo:
+        backend.delete_folder(DeleteFolderRequest(folder="AAA=/BBB=="))
+    assert excinfo.value.code == "permission_denied"
 
 
 def test_resolve_folder_by_id_containing_slash_is_not_treated_as_path(
