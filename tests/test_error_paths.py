@@ -110,7 +110,7 @@ class _OnlyInboxShared(SimpleNamespace):
     inbox = _FOLDER
 
     def __getattr__(self, name):
-        if name in {"sent", "drafts", "trash", "junk", "calendar", "contacts"}:
+        if name in {"root", "sent", "drafts", "trash", "junk", "calendar", "contacts"}:
             raise ErrorAccessDenied(f"{name} is not shared")
         raise AttributeError(name)
 
@@ -122,6 +122,14 @@ def test_resolve_folder_looks_up_only_the_requested_well_known_folder(settings) 
     backend._account = _OnlyInboxShared()
 
     assert backend._resolve_folder("Inbox") is _FOLDER
+
+
+def test_shared_inbox_path_does_not_probe_the_mailbox_root(settings) -> None:
+    sub = SimpleNamespace(name="Sub")
+    backend = _backend(settings)
+    backend._account = _OnlyInboxShared(inbox=SimpleNamespace(children=[sub]))
+
+    assert backend._resolve_folder("Inbox/Sub") is sub
 
 
 def test_resolve_folder_maps_an_unreadable_well_known_folder(settings) -> None:
@@ -145,6 +153,15 @@ def test_walk_child_folders_survives_an_unreadable_folder(settings) -> None:
     assert backend._walk_child_folders(Unreadable(), ["Sub"]) is None
 
 
+def test_unreadable_root_still_blocks_mailbox_wide_lookups(settings, monkeypatch) -> None:
+    backend = _backend(settings)
+    backend._account = _OnlyInboxShared()
+    monkeypatch.setattr(backend, "_get_folder_by_id", lambda value: None)
+    with pytest.raises(APIError) as excinfo:
+        backend._resolve_folder("Projects")
+    assert excinfo.value.code == "permission_denied"
+
+
 def test_get_folder_by_id_treats_an_error_element_as_no_match(settings, monkeypatch) -> None:
     """A per-folder error element means "this id did not resolve" and falls
     through to the path lookup; only the GetFolder call itself failing raises."""
@@ -158,7 +175,7 @@ def test_get_folder_by_id_treats_an_error_element_as_no_match(settings, monkeypa
             yield ErrorAccessDenied("not yours")
 
     monkeypatch.setattr(base_module, "FolderCollection", ElementError)
-    backend = _backend(settings)
+    backend = _backend(settings, root=_FOLDER)
     assert backend._get_folder_by_id("AAA=") is None
 
     class CallFails:

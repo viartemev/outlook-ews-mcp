@@ -9,6 +9,7 @@ import stat
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -34,7 +35,7 @@ from exchangelib.items import (
 )
 from exchangelib.properties import ConversationId, ItemId
 
-from ..errors import APIError, NotFoundError
+from ..errors import APIError, NotFoundError, PermissionDeniedError
 from ..mentions import render_mentions
 from ..models import (
     ActionResult,
@@ -574,10 +575,21 @@ class EmailOperationsMixin(BaseEWSBackend):
             os.close(current_fd)
         return fd, resolved_path
 
-    def _to_folder_info(self, folder: Folder, depth: int) -> FolderInfo:
-        children = []
-        if depth > 0:
-            children = [self._to_folder_info(child, depth - 1) for child in folder.children]
+    def _folder_infos(
+        self, folders: Iterable[Folder], depth: int, name: str | None
+    ) -> list[FolderInfo]:
+        result = []
+        for folder in folders:
+            children = self._folder_infos(folder.children, depth - 1, name) if depth > 0 else []
+            if name is None:
+                result.append(self._to_folder_info(folder, children))
+            else:
+                if (folder.name or "").casefold() == name:
+                    result.append(self._to_folder_info(folder, []))
+                result.extend(children)
+        return result
+
+    def _to_folder_info(self, folder: Folder, children: list[FolderInfo]) -> FolderInfo:
         return FolderInfo(
             id=getattr(folder, "id", None),
             name=folder.name,
@@ -1184,33 +1196,41 @@ class EmailOperationsMixin(BaseEWSBackend):
         return [CategoryUsage(name=labels[key], count=count) for key, count in counts.most_common()]
 
     def list_folders(self, request: ListFoldersRequest) -> list[FolderInfo]:
-        folder = self._resolve_folder(request.parent)
+        name = request.name.casefold() if request.name is not None else None
         with self._ews_errors():
-            return (
-                [self._to_folder_info(child, request.depth - 1) for child in folder.children]
-                if request.depth != 0
-                else [self._to_folder_info(folder, 0)]
-            )
+            folder = self._resolve_folder(request.parent)
+            if request.depth == 0:
+                return self._folder_infos([folder], 0, name)
+            return self._folder_infos(folder.children, request.depth - 1, name)
 
     def create_folder(self, request: CreateFolderRequest) -> ActionResult:
         parent = self._resolve_folder(request.parent)
-        folder = Folder(parent=parent, name=request.name)
         with self._ews_errors():
+            # Delegate lookups can use an unresolved root for parsing, but
+            # save() needs the hierarchy to update its cache after CreateFolder.
+            if parent.root.id is None:
+                raise PermissionDeniedError(
+                    "creating a folder requires access to the mailbox hierarchy"
+                )
+            folder = Folder(parent=parent, name=request.name)
             folder.save()
             return ActionResult(
                 id=getattr(folder, "id", ""), status="created", path=self._folder_path(folder)
             )
 
     def _ensure_not_distinguished(self, folder: Folder, *, action: str) -> None:
-        # Exchange refuses server-side too (ErrorDeleteDistinguishedFolder), but a
-        # client-side check gives a clearer message and also covers rename, which
-        # the server otherwise allows even for folders like Inbox or Calendar.
-        if getattr(folder, "is_distinguished", False):
-            raise APIError(
-                "validation_error",
-                f"cannot {action} a distinguished folder (e.g. Inbox, Sent Items, Calendar)",
-                details=[{"field": "folder", "reason": "folder is distinguished"}],
-            )
+        # GetFolder by ID can omit DistinguishedFolderId. The hierarchy retains
+        # it by ID, whereas the parsed folder class may just reflect its name.
+        if not folder.is_distinguished:
+            with self._ews_errors(item_id=folder.id):
+                cached = self.account.root.get_folder(folder)
+            if cached is None or not cached.is_distinguished:
+                return
+        raise APIError(
+            "validation_error",
+            f"cannot {action} a distinguished folder (e.g. Inbox, Sent Items, Calendar)",
+            details=[{"field": "folder", "reason": "folder is distinguished"}],
+        )
 
     def rename_folder(self, request: RenameFolderRequest) -> ActionResult:
         folder = self._resolve_folder(request.folder)

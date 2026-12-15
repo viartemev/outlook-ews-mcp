@@ -506,7 +506,7 @@ def test_create_folder_reports_the_new_path(settings, monkeypatch) -> None:
 
     monkeypatch.setattr(email_module, "Folder", SavedFolder)
     backend = _backend(settings)
-    backend._resolve_folder = lambda value: _FOLDER
+    backend._resolve_folder = lambda value: SimpleNamespace(root=SimpleNamespace(id="root"))
 
     result = backend.create_folder(CreateFolderRequest(name="Projects", parent="inbox"))
 

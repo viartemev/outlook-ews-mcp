@@ -21,9 +21,12 @@ from exchangelib.errors import (
     UnauthorizedError,
 )
 from exchangelib.ewsdatetime import EWSTimeZone
-from exchangelib.folders import Inbox
+from exchangelib.folders import Calendar, Folder, Inbox, Root
 from exchangelib.items import HARD_DELETE, MOVE_TO_DELETED_ITEMS, MeetingRequest
+from exchangelib.properties import DistinguishedFolderId
 from exchangelib.restriction import Q, Restriction
+from exchangelib.services import FindFolder, GetFolder
+from exchangelib.util import create_element, to_xml
 from exchangelib.version import EXCHANGE_2016, Version
 
 import outlook_mcp.exchange_client.base as exchange_client_base
@@ -33,6 +36,7 @@ from outlook_mcp.errors import APIError, AuthFailedError, NotFoundError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.models import (
     ActionResult,
+    CreateFolderRequest,
     DeleteContactRequest,
     DeleteFolderRequest,
     FindFreeSlotsRequest,
@@ -814,30 +818,128 @@ def test_resolve_archive_keyword_falls_back_to_archive_mailbox_when_no_named_fol
     assert backend._resolve_folder("archive") is archive_mailbox
 
 
-def test_resolve_folder_by_id_uses_targeted_lookup_not_full_walk(settings, monkeypatch) -> None:
+@pytest.fixture
+def folder_account():
+    version = Version(build=EXCHANGE_2016)
+    account = SimpleNamespace(
+        version=version,
+        protocol=SimpleNamespace(version=version),
+        locale="en_US",
+        primary_smtp_address="user@example.com",
+    )
+    account.root = Root(account=account)
+    return account
+
+
+def _folder_response(folder_id, name, folder_class="IPF.Note"):
+    return to_xml(
+        (
+            '<t:Folders xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">'
+            f'<t:Folder><t:FolderId Id="{folder_id}" ChangeKey="ck"/>'
+            f"<t:FolderClass>{folder_class}</t:FolderClass>"
+            f"<t:DisplayName>{name}</t:DisplayName></t:Folder></t:Folders>"
+        ).encode()
+    ).getroot()
+
+
+def test_resolve_folder_by_id_uses_targeted_lookup_not_full_walk(
+    settings, monkeypatch, folder_account
+) -> None:
     backend = EWSExchangeBackend(settings)
-    resolved_folder = SimpleNamespace(id="AAA=", name="Projects")
-    captured: dict = {}
+    backend._account = folder_account
+    requested = []
 
-    class FakeFolderCollection:
-        def __init__(self, account, folders) -> None:
-            captured["folders"] = folders
+    # Keep exchangelib's response parser in the loop. It needs the requested
+    # folder's root to attach the result to the correct account.
+    def get_folders(self, payload_func, items, **kwargs):
+        requested.extend(folder.id for folder in items)
+        yield from _folder_response("AAA=", "Projects")
 
-        def resolve(self):
-            yield resolved_folder
-
-    class PoisonRoot:
-        def walk(self):
-            raise AssertionError("must not walk the full folder tree to resolve by id")
-
-    monkeypatch.setattr(exchange_client_base, "FolderCollection", FakeFolderCollection)
-    backend._account = _fake_account_for_folder_resolution(PoisonRoot())
-
+    monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
     result = backend._resolve_folder("AAA=")
 
-    assert result is resolved_folder
-    assert len(captured["folders"]) == 1
-    assert captured["folders"][0].id == "AAA="
+    assert requested == ["AAA="]
+    assert result.account is folder_account
+    assert (result.id, result.name, result.changekey) == ("AAA=", "Projects", "ck")
+
+
+@pytest.fixture
+def shared_folder_backend(settings, monkeypatch, folder_account):
+    class Delegate(SimpleNamespace):
+        @property
+        def root(self):
+            raise ErrorAccessDenied("root not shared")
+
+        @property
+        def inbox(self):
+            return self.root.get_default_folder(Inbox)
+
+    backend = EWSExchangeBackend(settings)
+    account = Delegate(**vars(folder_account))
+    backend._account = account
+    requested = []
+
+    def get_folders(self, payload_func, items, **kwargs):
+        requested.extend(f.id for f in items)
+        yield from _folder_response("AAA=/BBB==", "Sub")
+
+    def find_pages(self, payload_func, kwargs, expected_message_count):
+        [start] = kwargs["folders"]
+        # The real pager has already keyed its state by this folder.
+        original_hash = hash(start)
+        payload = payload_func(**kwargs)
+        assert hash(start) == original_hash
+        match = payload.find(".//{*}Contains")
+        assert match is not None
+        assert match.get("ContainmentMode") == "FullString"
+        assert match.get("ContainmentComparison") == "IgnoreCase"
+        name = match.find("{*}Constant").get("Value")
+        requested.append((start.to_id().id, payload.get("Traversal"), name))
+        if start.id == "AAA=/BBB==":
+            return [(None, None)]
+        page = create_element("m:RootFolder")
+        page.append(_folder_response("AAA=/BBB==", "Sub"))
+        return [(page, None)]
+
+    monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
+    monkeypatch.setattr(FindFolder, "_get_pages", find_pages)
+    return backend, requested
+
+
+def test_shared_folder_by_id_and_path_with_no_root_access(shared_folder_backend) -> None:
+    backend, requested = shared_folder_backend
+    account = backend.account
+    by_id = backend._resolve_folder("AAA=/BBB==")
+    assert by_id.account is account
+    assert by_id.name == "Sub"
+    assert requested == ["AAA=/BBB=="]
+    by_path = backend._resolve_folder("inbox/sub")
+    assert by_path.id == by_id.id
+    assert by_path.name == "Sub"
+    assert by_path.account is account
+    assert requested == ["AAA=/BBB==", ("inbox", "Shallow", "sub")]
+    with pytest.raises(NotFoundError):
+        backend._resolve_folder("Inbox/Sub/Missing")
+    assert requested[-1] == ("AAA=/BBB==", "Shallow", "Missing")
+    with pytest.raises(APIError) as excinfo:
+        backend.delete_folder(DeleteFolderRequest(folder="AAA=/BBB=="))
+    assert excinfo.value.code == "permission_denied"
+
+
+@pytest.mark.parametrize("parent", ["AAA=/BBB==", "Inbox/Sub"])
+def test_create_folder_requires_hierarchy_before_save(
+    shared_folder_backend, monkeypatch, parent
+) -> None:
+    backend, requested = shared_folder_backend
+
+    def unexpected_save(self):
+        pytest.fail("save can write to Exchange before updating the folder cache")
+
+    monkeypatch.setattr(Folder, "save", unexpected_save)
+    with pytest.raises(APIError) as excinfo:
+        backend.create_folder(CreateFolderRequest(parent=parent, name="Child"))
+    assert excinfo.value.code == "permission_denied"
+    assert len(requested) == 1
 
 
 def test_resolve_folder_by_id_containing_slash_is_not_treated_as_path(
@@ -1363,12 +1465,75 @@ class _FakeFolder:
         self.delete_type = delete_type
 
 
+@pytest.mark.parametrize("action", ["rename", "delete"])
+@pytest.mark.parametrize("folder_id", ["inbox-id", "calendar-id", "user-id"])
+def test_folder_mutations_check_distinguished_ids_not_display_names(
+    settings, monkeypatch, folder_account, action, folder_id
+) -> None:
+    backend = EWSExchangeBackend(settings)
+    backend._account = folder_account
+    root = folder_account.root
+    inbox = Inbox(
+        root=root, id="inbox-id", name="Inbox", _distinguished_id=DistinguishedFolderId(id="inbox")
+    )
+    calendar = Calendar(
+        root=root,
+        id="calendar-id",
+        name="Calendar",
+        _distinguished_id=DistinguishedFolderId(id="calendar"),
+    )
+    projects = Folder(root=root, id="projects-id", name="Projects")
+    user_inbox = Inbox(parent=projects, id="user-id", name="Inbox")
+    root._subfolders = {f.id: f for f in (inbox, calendar, projects, user_inbox)}
+    writes = []
+
+    def get_folders(self, payload_func, items, **kwargs):
+        [requested] = items
+        folder = root.get_folder(requested)
+        yield from _folder_response(folder.id, folder.name, folder.CONTAINER_CLASS)
+
+    monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
+    monkeypatch.setattr(Folder, "save", lambda self, **kw: writes.append(("rename", self.id)))
+    monkeypatch.setattr(Folder, "delete", lambda self, **kw: writes.append(("delete", self.id)))
+
+    def mutate():
+        if action == "rename":
+            return backend.rename_folder(RenameFolderRequest(folder=folder_id, name="New"))
+        return backend.delete_folder(DeleteFolderRequest(folder=folder_id))
+
+    if folder_id == "user-id":
+        assert mutate().id == folder_id
+        assert writes == [(action, folder_id)]
+    else:
+        with pytest.raises(APIError) as excinfo:
+            mutate()
+        assert excinfo.value.code == "validation_error"
+        assert writes == []
+
+
+def _account_with_inbox(folder):
+    root = SimpleNamespace(get_folder=lambda ref: folder if ref.id == folder.id else None)
+    return SimpleNamespace(root=root, inbox=folder)
+
+
+def test_folder_mutations_stop_if_the_hierarchy_is_unreadable(settings) -> None:
+    def denied(folder):
+        raise ErrorAccessDenied("hierarchy unavailable")
+
+    backend = EWSExchangeBackend(settings)
+    folder = _FakeFolder(name="Shared")
+    backend._account = SimpleNamespace(inbox=folder, root=SimpleNamespace(get_folder=denied))
+    with pytest.raises(APIError) as excinfo:
+        backend.rename_folder(RenameFolderRequest(folder="inbox", name="New"))
+    assert excinfo.value.code == "permission_denied"
+    assert folder.name == "Shared"
+    assert folder.saved_update_fields is None
+
+
 def test_rename_folder_renames_and_returns_new_path(settings) -> None:
     backend = EWSExchangeBackend(settings)
     folder = _FakeFolder(name="Марафон")
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     result = backend.rename_folder(RenameFolderRequest(folder="inbox", name="Marathon"))
 
@@ -1382,9 +1547,7 @@ def test_rename_folder_rejects_distinguished_folder(settings) -> None:
     caller actually wants -- refuse it client-side with a clear error instead."""
     backend = EWSExchangeBackend(settings)
     folder = _FakeFolder(name="Inbox", is_distinguished=True)
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     with pytest.raises(APIError) as excinfo:
         backend.rename_folder(RenameFolderRequest(folder="inbox", name="Something"))
@@ -1402,9 +1565,7 @@ def test_rename_folder_maps_exception_from_save(settings) -> None:
             raise UnauthorizedError("access denied")
 
     folder = FailingFolder(name="Old")
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     with pytest.raises(AuthFailedError):
         backend.rename_folder(RenameFolderRequest(folder="inbox", name="New"))
@@ -1413,9 +1574,7 @@ def test_rename_folder_maps_exception_from_save(settings) -> None:
 def test_delete_folder_soft_deletes_by_default(settings) -> None:
     backend = EWSExchangeBackend(settings)
     folder = _FakeFolder(name="Old Folder", id_="folder-99")
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     result = backend.delete_folder(DeleteFolderRequest(folder="inbox"))
 
@@ -1426,9 +1585,7 @@ def test_delete_folder_soft_deletes_by_default(settings) -> None:
 def test_delete_folder_hard_deletes_when_requested(settings) -> None:
     backend = EWSExchangeBackend(settings)
     folder = _FakeFolder(name="Old Folder", id_="folder-99")
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     backend.delete_folder(DeleteFolderRequest(folder="inbox", hard_delete=True))
 
@@ -1438,9 +1595,7 @@ def test_delete_folder_hard_deletes_when_requested(settings) -> None:
 def test_delete_folder_rejects_distinguished_folder(settings) -> None:
     backend = EWSExchangeBackend(settings)
     folder = _FakeFolder(name="Inbox", is_distinguished=True)
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     with pytest.raises(APIError) as excinfo:
         backend.delete_folder(DeleteFolderRequest(folder="inbox"))
@@ -1457,9 +1612,7 @@ def test_delete_folder_maps_exception_from_delete(settings) -> None:
             raise UnauthorizedError("access denied")
 
     folder = FailingFolder(name="Old")
-    account = _fake_account_for_folder_resolution(object())
-    account.inbox = folder
-    backend._account = account
+    backend._account = _account_with_inbox(folder)
 
     with pytest.raises(AuthFailedError):
         backend.delete_folder(DeleteFolderRequest(folder="inbox"))
@@ -1847,8 +2000,9 @@ def test_search_emails_maps_error_raised_while_walking_folders(settings) -> None
         backend.search_emails(SearchEmailsRequest(query="hello", folder="all"))
 
 
-def test_list_folders_maps_error_raised_while_walking_children(settings) -> None:
-    """Regression guard: the recursive folder walk in _to_folder_info ran outside
+@pytest.mark.parametrize("name", [None, "Projects"])
+def test_list_folders_maps_error_raised_while_walking_children(settings, name) -> None:
+    """Regression guard: the recursive folder walk ran outside
     any try/except, so a failure partway through (e.g. auth expiring mid-walk)
     escaped as a raw exchangelib exception instead of an APIError."""
     from outlook_mcp.models import ListFoldersRequest
@@ -1863,4 +2017,4 @@ def test_list_folders_maps_error_raised_while_walking_children(settings) -> None
     backend._account = SimpleNamespace(root=PoisonChildren())
 
     with pytest.raises(AuthFailedError):
-        backend.list_folders(ListFoldersRequest(parent="root", depth=2))
+        backend.list_folders(ListFoldersRequest(parent="root", depth=2, name=name))

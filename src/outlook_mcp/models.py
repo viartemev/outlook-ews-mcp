@@ -195,12 +195,20 @@ class GetEmailsRequest(ExchangeModel):
     include_headers: bool = False
 
 
+_FOLDER = (
+    "Use the folder ID from list_folders, a top-level name, a well-known name such as "
+    "'inbox', or a relative path such as 'Inbox/Projects'."
+)
+
+
 class GetThreadRequest(ExchangeModel):
     id: str | None = None
     conversation_id: str | None = None
-    #: Sent is included by default: replies written from this mailbox live there,
-    #: and a thread missing our own half of it is not useful.
-    folders: list[str] = Field(default_factory=lambda: ["inbox", "sent"], min_length=1)
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox", "sent"],
+        min_length=1,
+        description="Defaults to Inbox and Sent Items to include your replies. " + _FOLDER,
+    )
     limit: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
@@ -288,7 +296,6 @@ class InboxRuleConditions(ExchangeModel):
 
 
 class InboxRuleActions(ExchangeModel):
-    #: Folder name, path or id, resolved the same way move_emails resolves it.
     move_to_folder: str | None = None
     assign_categories: list[str] = Field(default_factory=list)
     mark_as_read: bool | None = None
@@ -312,6 +319,7 @@ class CreateInboxRuleConditions(InboxRuleConditions):
 
 
 class CreateInboxRuleActions(InboxRuleActions):
+    move_to_folder: str | None = Field(default=None, description=_FOLDER)
     forward_to: list[EmailStr] = Field(default_factory=list)
 
 
@@ -326,15 +334,19 @@ class InboxRule(ExchangeModel):
     actions: InboxRuleActions = Field(default_factory=InboxRuleActions)
 
 
+_RULE_BLOB = (
+    "Remove the desktop Outlook rule blob (default true). This can delete rules created "
+    "in Outlook. With false, Exchange may reject the change."
+)
+
+
 class CreateInboxRuleRequest(ExchangeModel):
     display_name: str = Field(min_length=1)
     priority: int = Field(default=1, ge=1)
     is_enabled: bool = True
     conditions: CreateInboxRuleConditions
     actions: CreateInboxRuleActions
-    #: EWS documented behaviour: managing rules over EWS removes the client-side
-    #: rule blob that desktop Outlook keeps, which can wipe rules created there.
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_rule(self) -> CreateInboxRuleRequest:
@@ -352,7 +364,7 @@ class UpdateInboxRuleRequest(ExchangeModel):
     #: action the subset does not model.
     is_enabled: bool | None = None
     priority: int | None = Field(default=None, ge=1)
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
     @model_validator(mode="after")
     def validate_update(self) -> UpdateInboxRuleRequest:
@@ -363,7 +375,7 @@ class UpdateInboxRuleRequest(ExchangeModel):
 
 class DeleteInboxRuleRequest(ExchangeModel):
     id: str
-    remove_outlook_rule_blob: bool = True
+    remove_outlook_rule_blob: bool = Field(default=True, description=_RULE_BLOB)
 
 
 class DelegatePermissionLevels(ExchangeModel):
@@ -414,7 +426,7 @@ class DeleteAttachmentRequest(ExchangeModel):
 
 class BulkMoveEmailsRequest(ExchangeModel):
     ids: list[str] = Field(min_length=1, max_length=500)
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
 
 
 class BulkDeleteEmailsRequest(ExchangeModel):
@@ -445,7 +457,11 @@ class BulkResult(ExchangeModel):
 
 
 class ListCategoriesRequest(ExchangeModel):
-    folders: list[str] = Field(default_factory=lambda: ["inbox"], min_length=1)
+    folders: list[str] = Field(
+        default_factory=lambda: ["inbox"],
+        min_length=1,
+        description="Folders to sample if the master category list is unavailable. " + _FOLDER,
+    )
     limit: int = Field(default=200, ge=1, le=1000)
 
 
@@ -458,22 +474,40 @@ class CategoryUsage(ExchangeModel):
 
 
 class ListFoldersRequest(ExchangeModel):
-    parent: str | None = None
-    depth: int = Field(default=2, ge=0, le=10)
+    parent: str | None = Field(
+        default=None, description="Starting folder (default: mailbox root). " + _FOLDER
+    )
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Exact folder name, case-insensitive. Returns a flat list of all matches within "
+            "the requested depth, without unrelated folders or subtrees."
+        ),
+    )
+    depth: int = Field(
+        default_factory=lambda data: 10 if data["name"] is not None else 2,
+        ge=0,
+        le=10,
+        description=(
+            "Levels below parent (default 2 for the tree, 10 when filtering by name). "
+            "Use 1 for direct children or 0 for the parent itself."
+        ),
+    )
 
 
 class CreateFolderRequest(ExchangeModel):
     name: str = Field(min_length=1)
-    parent: str | None = "inbox"
+    parent: str | None = Field(default="inbox", description="Defaults to Inbox. " + _FOLDER)
 
 
 class RenameFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
     name: str = Field(min_length=1)
 
 
 class DeleteFolderRequest(ExchangeModel):
-    folder: str = Field(min_length=1)
+    folder: str = Field(min_length=1, description=_FOLDER)
     hard_delete: bool = False
 
 
@@ -521,7 +555,7 @@ class SendDraftRequest(ExchangeModel):
 class SearchEmailsRequest(ExchangeModel):
     folder: str = Field(
         default="inbox",
-        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders.",
+        description="Defaults to 'inbox'. Use 'all' or '*' for all mail folders. " + _FOLDER,
     )
     query: str | None = Field(default=None, min_length=1)
     aqs: str | None = Field(default=None, min_length=1)

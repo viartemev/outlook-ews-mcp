@@ -61,8 +61,8 @@ from .tools.system import (
 )
 
 _RULES_WARNING = (
-    " WARNING: managing rules over EWS removes the client-side rule blob desktop "
-    "Outlook keeps, which can wipe rules created in Outlook itself."
+    " WARNING: by default this can delete rules created in desktop Outlook. "
+    "Check remove_outlook_rule_blob before making the change."
 )
 
 #: The single source of truth for every Outlook MCP tool: name, description,
@@ -101,8 +101,9 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "create_inbox_rule",
-        "Create a server-side inbox rule, e.g. 'from this sender -> move to "
-        "folder'." + _RULES_WARNING,
+        "Create a server-side inbox rule, e.g. move mail from a sender to a folder. "
+        "Success returns id: null because EWS omits the new ID. Do not retry for this reason. "
+        "To find the ID, match name, conditions and actions in list_inbox_rules." + _RULES_WARNING,
         create_inbox_rule,
         request_model=models.CreateInboxRuleRequest,
         response_model=models.InboxRule,
@@ -263,7 +264,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "list_folders",
-        "List mailbox folders",
+        "List the mailbox folder tree or filter by name. Use the slash-separated display "
+        "path to distinguish matches and the folder ID for subsequent operations.",
         list_folders,
         request_model=models.ListFoldersRequest,
         response_model=list[models.FolderInfo],

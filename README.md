@@ -70,15 +70,15 @@ that never modify the mailbox — they get more concurrency (see
 | `get_mailbox_info` | Get mailbox metadata | ✅ |
 | `list_delegates` | List mailbox delegates and their folder permission levels — read-only because `exchangelib` has no delegate write support | ✅ |
 | `list_inbox_rules` | List server-side inbox rules | ✅ |
-| `create_inbox_rule` | Create a server-side inbox rule, e.g. "from this sender → move to folder" | |
+| `create_inbox_rule` | Create a server-side rule. A successful response has `id: null`. Use `list_inbox_rules` to find the ID if needed. | |
 | `update_inbox_rule` | Enable/disable a rule or change its priority (other fields aren't updatable here) | |
 | `delete_inbox_rule` | Delete a server-side inbox rule by id | |
 | `get_out_of_office` | Get the out-of-office (automatic reply) settings | ✅ |
 | `set_out_of_office` | Turn automatic replies off, on, or schedule a start/end window | |
 
-> ⚠️ `create_inbox_rule` / `update_inbox_rule` / `delete_inbox_rule` manage rules over
-> EWS, which removes the client-side rule blob desktop Outlook keeps — this can wipe
-> rules a user created in Outlook itself. This is documented EWS behavior, not a bug here.
+> ⚠️ `create_inbox_rule`, `update_inbox_rule` and `delete_inbox_rule` default to
+> `remove_outlook_rule_blob=true`. This can delete rules created in desktop Outlook.
+> With `false`, Exchange may reject the change.
 
 ### Email
 
@@ -97,7 +97,7 @@ that never modify the mailbox — they get more concurrency (see
 | `mark_emails` | Set read state, importance or follow-up flag for one or more email IDs | |
 | `categorize_emails` | Set, add or remove Outlook categories for one or more email IDs | |
 | `list_categories` | List categories in use with counts, sampled from recent messages (not the mailbox master category list) | ✅ |
-| `list_folders` | List mailbox folders | ✅ |
+| `list_folders` | List a tree (default `depth=2`) or pass `name` for all exact, case-insensitive matches (default `depth=10`). Both start at the mailbox root unless you set `parent`. Choose by path and use the ID for other tools. | ✅ |
 | `create_folder` | Create a mailbox folder | |
 | `rename_folder` | Rename a folder — refuses built-in folders (Inbox, Sent Items, Calendar, ...) | |
 | `delete_folder` | Delete a folder and everything in it — refuses built-in folders | |
@@ -108,6 +108,12 @@ that never modify the mailbox — they get more concurrency (see
 | `add_attachment` | Attach a local file to a message, typically a draft — the file must live under `EXCHANGE_ATTACHMENT_ROOT` | |
 | `delete_attachment` | Remove one attachment from a message by id | |
 | `get_attachment` | Save an attachment to disk | |
+
+If only a subfolder is shared, use its EWS ID or a path such as `Inbox/Projects`.
+Path lookup requires permission to list children at each step. `list_folders`
+with `depth > 0` needs access to the mailbox hierarchy even when you specify
+`parent="Inbox/Projects"`. Creating, renaming and deleting folders also require
+hierarchy access.
 
 For a short digest of mail addressed directly to the mailbox owner, start with
 `search_emails` and `{"recipient_role": "to", "preview_chars": 0}`. Leave
