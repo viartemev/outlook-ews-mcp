@@ -11,8 +11,7 @@ from typing import Annotated, Any
 import anyio
 import anyio.to_thread
 from mcp.types import CallToolResult, TextContent
-from pydantic import Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, Field
 from pydantic.fields import FieldInfo
 
 from .config import Settings
