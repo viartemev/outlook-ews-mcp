@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import threading
 from datetime import UTC, datetime, timedelta, timezone
@@ -10,14 +11,19 @@ import pytest
 from exchangelib import CalendarItem, Message
 from exchangelib.errors import (
     ErrorAccessDenied,
+    ErrorInvalidIdEmpty,
     ErrorInvalidIdMalformed,
     ErrorIrresolvableConflict,
     ErrorItemNotFound,
     ErrorItemSavePropertyError,
+    ErrorMailRecipientNotFound,
+    ErrorNonExistentMailbox,
     ErrorServerBusy,
     ErrorTimeoutExpired,
     ErrorUnsupportedPathForQuery,
     RateLimitError,
+    ResponseMessageError,
+    TransportError,
     UnauthorizedError,
 )
 from exchangelib.ewsdatetime import EWSTimeZone
@@ -174,6 +180,52 @@ def test_map_exception_leaves_non_transient_errors_not_retryable(settings) -> No
     assert permission.retryable is False
 
 
+@pytest.mark.parametrize("error_cls", [ErrorInvalidIdMalformed, ErrorInvalidIdEmpty])
+def test_map_exception_reports_a_malformed_id_as_an_input_error(settings, error_cls) -> None:
+    """A truncated or retyped id can never succeed on retry; the caller has to fix
+    the argument, and the message has to say how."""
+    backend = EWSExchangeBackend(settings)
+
+    mapped = backend._map_exception(error_cls("Id is malformed."), item_id="AAMkAD-truncated")
+
+    assert mapped.code == "validation_error"
+    assert "verbatim" in mapped.message
+    assert mapped.extra["id"] == "AAMkAD-truncated"
+    assert mapped.extra["exchange_code"] == error_cls.__name__
+    assert mapped.retryable is False
+
+
+def test_map_exception_reports_a_missing_mailbox_as_not_found(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+
+    mapped = backend._map_exception(ErrorNonExistentMailbox("No mailbox with such guid"))
+
+    assert mapped.code == "not_found"
+    assert "mailbox" in mapped.message
+    assert mapped.extra["exchange_code"] == "ErrorNonExistentMailbox"
+
+
+def test_map_exception_names_the_ews_response_code_but_never_echoes_its_text(settings) -> None:
+    """The generic "exchange rejected the request" gives a caller nothing to act on.
+    exchangelib names one exception class per EWS ResponseCode, so the class name is
+    the code -- safe to return, unlike the message, which can carry addresses."""
+    backend = EWSExchangeBackend(settings)
+    secret_detail = "mail.internal.example user@example.com"
+
+    payload = backend._map_exception(ErrorMailRecipientNotFound(secret_detail)).to_dict()
+
+    assert payload["error"] == "exchange_error"
+    assert payload["exchange_code"] == "ErrorMailRecipientNotFound"
+    assert secret_detail not in json.dumps(payload)
+
+
+def test_map_exception_adds_no_exchange_code_without_an_ews_response_code(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+
+    for exc in (TransportError("socket closed"), ResponseMessageError("no code")):
+        assert "exchange_code" not in backend._map_exception(exc).to_dict()
+
+
 def test_map_exception_does_not_log_raw_exchange_message(settings, caplog) -> None:
     backend = EWSExchangeBackend(settings)
     secret_detail = "mail.internal.example user@example.com"
@@ -206,12 +258,13 @@ def test_find_free_slots_returns_empty_on_generator_without_views(settings) -> N
 
 def test_find_free_slots_raises_when_exchange_returns_error(settings) -> None:
     backend = EWSExchangeBackend(settings)
-    backend._account = _fake_account([ErrorInvalidIdMalformed("Id is malformed.")])
+    backend._account = _fake_account([ErrorMailRecipientNotFound("No such recipient.")])
 
     with pytest.raises(APIError) as excinfo:
         backend.find_free_slots(_free_slots_request())
 
     assert excinfo.value.code == "exchange_error"
+    assert excinfo.value.extra["exchange_code"] == "ErrorMailRecipientNotFound"
 
 
 def test_find_free_slots_requires_every_attendee_free(settings) -> None:
@@ -318,7 +371,8 @@ def test_fetch_item_raises_api_error_when_exchange_returns_error(settings) -> No
     with pytest.raises(APIError) as excinfo:
         backend._fetch_item("not-an-ews-id")
 
-    assert excinfo.value.code == "exchange_error"
+    assert excinfo.value.code == "validation_error"
+    assert excinfo.value.extra["id"] == "not-an-ews-id"
 
 
 def test_fetch_item_rejects_item_whose_parent_folder_does_not_match_requested_folder(
