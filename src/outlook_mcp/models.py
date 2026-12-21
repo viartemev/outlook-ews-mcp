@@ -641,12 +641,16 @@ class BulkCategorizeEmailsRequest(ExchangeModel):
         return self
 
 
-class ListEventsRequest(ExchangeModel):
+#: Most events one calendar read may return; also what availability reads with.
+MAX_EVENTS = 1000
+
+
+class CalendarWindow(ExchangeModel):
+    """A time range on one calendar: the selector list_events and availability share."""
+
     start: datetime
     end: datetime
     calendar_id: str | None = None
-    include_recurring: bool = True
-    limit: int = Field(default=200, ge=1, le=1000)
     #: View another mailbox's default calendar instead of the service account's own
     #: (requires delegate/impersonation access to that mailbox on the server side).
     #: Not combinable with calendar_id -- mailbox scoping only ever targets that
@@ -654,7 +658,7 @@ class ListEventsRequest(ExchangeModel):
     mailbox: EmailStr | None = None
 
     @model_validator(mode="after")
-    def validate_range(self) -> ListEventsRequest:
+    def validate_range(self) -> CalendarWindow:
         if self.end <= self.start:
             raise ValueError("end must be greater than start")
         if self.end - self.start > timedelta(days=366):
@@ -662,6 +666,16 @@ class ListEventsRequest(ExchangeModel):
         if self.mailbox is not None and self.calendar_id is not None:
             raise ValueError("mailbox cannot be combined with calendar_id")
         return self
+
+
+class ListEventsRequest(CalendarWindow):
+    include_recurring: bool = True
+    limit: int = Field(default=200, ge=1, le=MAX_EVENTS)
+
+
+class GetAvailabilityRequest(CalendarWindow):
+    """No include_recurring or limit: availability that skips a recurring meeting,
+    or is computed from part of the window, reports busy time as free."""
 
 
 class GetEventRequest(ExchangeModel):
@@ -880,9 +894,16 @@ class ListRoomsRequest(ExchangeModel):
     room_list: EmailStr
 
 
+class BusySlot(ExchangeModel):
+    #: No range check, same as CalendarEvent: these are the server's appointments.
+    start: datetime
+    end: datetime
+    subject: str
+
+
 class AvailabilityResult(ExchangeModel):
     free_slots: list[FreeSlot] = Field(default_factory=list)
-    busy_slots: list[dict[str, Any]] = Field(default_factory=list)
+    busy_slots: list[BusySlot] = Field(default_factory=list)
 
 
 class ContactSummary(ExchangeModel):

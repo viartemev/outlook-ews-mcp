@@ -45,6 +45,7 @@ from outlook_mcp.models import (
     ForwardEmailRequest,
     FreeSlot,
     GetAttachmentRequest,
+    GetAvailabilityRequest,
     GetContactRequest,
     GetEmailMimeRequest,
     GetEmailsRequest,
@@ -340,7 +341,7 @@ class FakeExchangeBackend:
             )
         ]
 
-    def get_my_availability(self, request: ListEventsRequest) -> AvailabilityResult:
+    def get_my_availability(self, request: GetAvailabilityRequest) -> AvailabilityResult:
         return AvailabilityResult(
             free_slots=[
                 FreeSlot(start=request.start, end=request.end, all_available=True),

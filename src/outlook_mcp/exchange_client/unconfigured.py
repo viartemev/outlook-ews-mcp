@@ -40,6 +40,7 @@ from ..models import (
     ForwardEmailRequest,
     FreeSlot,
     GetAttachmentRequest,
+    GetAvailabilityRequest,
     GetContactRequest,
     GetEmailMimeRequest,
     GetEmailsRequest,
@@ -200,7 +201,7 @@ class UnconfiguredExchangeBackend:
     def respond_to_invites(self, request: BulkRespondToInvitesRequest) -> BulkResult:
         self._raise()
 
-    def get_my_availability(self, request: ListEventsRequest) -> AvailabilityResult:
+    def get_my_availability(self, request: GetAvailabilityRequest) -> AvailabilityResult:
         self._raise()
 
     def list_calendars(self) -> list[CalendarInfo]:

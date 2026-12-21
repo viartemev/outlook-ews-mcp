@@ -6,7 +6,7 @@ from exchangelib.ewsdatetime import EWSDate, EWSDateTime, EWSTimeZone
 
 from outlook_mcp.errors import PermissionDeniedError
 from outlook_mcp.exchange_client import EWSExchangeBackend
-from outlook_mcp.models import FindFreeSlotsRequest, ListEventsRequest
+from outlook_mcp.models import FindFreeSlotsRequest, GetAvailabilityRequest, ListEventsRequest
 
 
 def _appointment(start, end, subject="Offsite", all_day=False) -> SimpleNamespace:
@@ -89,7 +89,11 @@ def test_availability_survives_an_all_day_event(settings) -> None:
         settings, [_appointment(EWSDate(2026, 4, 8), EWSDate(2026, 4, 9), all_day=True)]
     )
 
-    result = backend.get_my_availability(_two_day_window())
+    result = backend.get_my_availability(
+        GetAvailabilityRequest.model_validate(
+            _two_day_window().model_dump(include={"start", "end"})
+        )
+    )
 
     assert result.busy_slots
 
