@@ -442,7 +442,7 @@ wheels = [
 
 [[package]]
 name = "exchangelib"
-version = "5.6.0"
+version = "5.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cached-property" },
@@ -458,9 +458,9 @@ dependencies = [
     { name = "tzdata" },
     { name = "tzlocal" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/79/80/9b4ceca48c3b8b7f33cd8164e0a03ae2410fb313309ac681850dc46bc502/exchangelib-5.6.0.tar.gz", hash = "sha256:a65cffba3b4d1166347059e88b1f11eae9a9d70119c3ad9b33389d7258f6181c", size = 211996, upload-time = "2025-10-10T09:26:35.655Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/4a/e4baa91d1ea8c05c1549bf590e24dbf201517b36495f0c18b5f9c33995b0/exchangelib-5.6.1.tar.gz", hash = "sha256:f430f6b398662e08211f1a0c0febe01d6ab59b5ec34bd035fa918adbaec28b69", size = 213401, upload-time = "2026-12-18T13:51:27.292Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/ae/d99bf36bcf539f6ee270a1b6c478ad8f40f6469a77d9c0986f8def646369/exchangelib-5.6.0-py3-none-any.whl", hash = "sha256:7d843ff56f41f3a1eaff73e4bbb4ecce21957aa52b65bef01440414ffbba377e", size = 243822, upload-time = "2025-10-10T09:26:32.537Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/6f/b390ede3f7a53e7d3994d5c5bb193bf73be3cf6e772af1a5924eb900347e/exchangelib-5.6.1-py3-none-any.whl", hash = "sha256:f951a314b6e28cc8778cbe91e97f6e16e9a34d1cec3845dfc653d16430b480e8", size = 244457, upload-time = "2026-12-18T13:51:25.944Z" },
 ]
 
 [[package]]
