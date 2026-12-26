@@ -86,7 +86,7 @@ that never modify the mailbox — they get more concurrency (see
 | --- | --- | --- |
 | `get_emails` | Read one or more email IDs in order, with per-item failures | ✅ |
 | `get_email_mime` | Export a message's raw RFC 822 MIME content, base64-encoded | ✅ |
-| `get_thread` | Get every message of a conversation in order, bodies included | ✅ |
+| `get_thread` | Get the messages of a conversation, oldest first, each with only its new text | ✅ |
 | `search_emails` | List or search mail. Defaults to Inbox; use `folder: all` or `*` for all mail folders | ✅ |
 | `send_email` | Send a new email; `from_mailbox` sends from a shared mailbox (needs Send As) | |
 | `reply_email` | Reply to an email | |
@@ -129,6 +129,12 @@ to the full text if the unique body is unavailable. The page carries up to
 plain text without headers. Opt in with `include_html` or `include_headers`.
 Text and HTML share a 100,000-character batch budget in input order. Each
 message's `truncated` flag indicates a cut by the batch or per-body limit.
+
+`get_thread` returns each message's new text only (`unique_body`, plain text,
+full text where the server has none) with no HTML: every reply quotes the ones
+before it, and the thread already carries that history. Its bodies share the
+same 100,000-character budget, spent newest first, so the oldest bodies are cut
+first. Use `get_emails` for a message's full or HTML body.
 
 #### Migrating email and calendar tools
 
@@ -268,7 +274,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 | `EXCHANGE_ATTACHMENT_MAX_COUNT` | `10` | Max attachments on a single send/reply/forward/create_draft call (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB` | `25` | Max combined attachment size on a single call (1–500) |
 | `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`save_path`; set to an absolute directory to allow paths inside it |
-| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); `get_emails` also applies its batch budget |
+| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); both also apply a 100,000-character batch budget |
 | `EXCHANGE_EMAIL_MIME_MAX_SIZE_MB` | `25` | Cap on raw MIME export size before base64 expansion (1–100) |
 | `EXCHANGE_SIGNATURE_TEXT` | unset | Appended to outgoing text bodies and replies/forwards. No EWS signature API exists, so this is configuration, not the mailbox's Outlook signature |
 | `EXCHANGE_SIGNATURE_HTML` | unset | Appended to outgoing HTML bodies. Same caveat as above; no cross-conversion between the two. Either can be skipped per call with `include_signature: false` |

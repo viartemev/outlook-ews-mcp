@@ -184,6 +184,18 @@ _EMAIL_SUMMARY_FIELDS = (
     "cc_me",
 )
 
+#: Everything EmailFull reads apart from the body and headers, which depend on
+#: the request and the server version (see _email_read_fields). A bare GetItem
+#: would instead carry every field the server knows -- ~100 per message, the
+#: whole MIME content included.
+_EMAIL_FULL_FIELDS = (
+    *_EMAIL_SUMMARY_FIELDS,
+    "to_recipients",
+    "cc_recipients",
+    "bcc_recipients",
+    "attachments",
+)
+
 
 _EMAIL_PREVIEW_BUDGET = 12_000
 _EMAIL_BATCH_BODY_BUDGET = 100_000
@@ -353,6 +365,13 @@ class EmailOperationsMixin(BaseEWSBackend):
         ):
             fields.append("unique_body")
         return tuple(fields)
+
+    def _email_read_fields(
+        self, *, unique: bool, html: bool = False, headers: bool = False
+    ) -> tuple[str, ...]:
+        """The projection for a fetch that ends in _to_email_full."""
+        fields = (*_EMAIL_FULL_FIELDS, *self._email_body_fields(unique=unique, html=html))
+        return (*fields, "headers") if headers else fields
 
     def _email_body(self, item: Any, *, unique: bool) -> tuple[str, str | None]:
         if unique and (body := getattr(item, "unique_body", None)):
@@ -631,16 +650,11 @@ class EmailOperationsMixin(BaseEWSBackend):
                 candidate = path.with_name(f"{stem}-{index}{suffix}")
 
     def get_emails(self, request: GetEmailsRequest) -> GetEmailsResult:
-        fields = (
-            *_EMAIL_SUMMARY_FIELDS,
-            "to_recipients",
-            "cc_recipients",
-            "bcc_recipients",
-            "attachments",
-            *self._email_body_fields(unique=request.unique_body, html=request.include_html),
+        fields = self._email_read_fields(
+            unique=request.unique_body,
+            html=request.include_html,
+            headers=request.include_headers,
         )
-        if request.include_headers:
-            fields += ("headers",)
 
         batch = GetEmailsResult()
         budget = _EMAIL_BATCH_BODY_BUDGET
@@ -682,7 +696,11 @@ class EmailOperationsMixin(BaseEWSBackend):
         subject: str | None = None
         anchor: Any = None
         if request.id:
-            anchor = self._fetch_item(request.id, expected_type=_MAIL_ITEM_TYPES)
+            anchor = self._fetch_item(
+                request.id,
+                expected_type=_MAIL_ITEM_TYPES,
+                only_fields=self._email_read_fields(unique=True),
+            )
             conversation_id = getattr(getattr(anchor, "conversation_id", None), "id", None)
             subject = anchor.subject or ""
 
@@ -702,9 +720,18 @@ class EmailOperationsMixin(BaseEWSBackend):
         found = sorted(collected.values(), key=self._received_at)
         truncated = len(found) > request.limit
         selected = found[-request.limit :]
-        messages = [
-            self._to_email_full(item) for item in self._fetch_thread_bodies(selected, anchor)
-        ]
+        # Each reply quotes the ones before it, so full bodies grow quadratically
+        # with the thread; the thread itself already carries that history. Only
+        # each message's new text is returned, as text, under the same batch
+        # budget get_emails uses. The budget is spent newest first: when it runs
+        # out, the oldest bodies give way -- the same end `limit` cuts from.
+        budget = _EMAIL_BATCH_BODY_BUDGET
+        messages: list[EmailFull] = []
+        for item in reversed(self._fetch_thread_bodies(selected, anchor)):
+            email = self._to_email_full(item, include_html=False, unique_body=True, budget=budget)
+            budget -= len(email.body_text)
+            messages.append(email)
+        messages.reverse()
         return Thread(
             conversation_id=conversation_id,
             subject=normalize_subject(subject or (messages[0].subject if messages else "")),
@@ -720,8 +747,9 @@ class EmailOperationsMixin(BaseEWSBackend):
         to `limit` candidates from *each* folder and then discards everything past
         the overall limit, so fetching bodies up front pulls whole messages across
         the wire only to throw most of them away. Only the survivors are worth a
-        full fetch, and all of them come back in one GetItem round trip. The
-        anchor already came through _fetch_item complete and is kept as is.
+        body fetch, and all of them come back in one GetItem round trip, projected
+        to what get_thread returns. The anchor already came through _fetch_item
+        with the same projection and is kept as is.
 
         A message deleted between the two phases comes back as ErrorItemNotFound;
         it genuinely no longer exists, so it is dropped rather than failing the
@@ -734,7 +762,8 @@ class EmailOperationsMixin(BaseEWSBackend):
         fetched: dict[str, Any] = {}
         with self._ews_errors():
             ids = [ItemId(id=item.id, changekey=None) for item in need]
-            for result in self.account.fetch(ids=ids):
+            fields = list(self._email_read_fields(unique=True))
+            for result in self.account.fetch(ids=ids, only_fields=fields):
                 if isinstance(result, ErrorItemNotFound):
                     continue
                 if isinstance(result, Exception):
