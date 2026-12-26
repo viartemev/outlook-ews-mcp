@@ -11,6 +11,7 @@ from outlook_mcp.errors import APIError
 from outlook_mcp.exchange_client import EWSExchangeBackend
 from outlook_mcp.mentions import render_mentions
 from outlook_mcp.models import (
+    ActionResult,
     CreateReplyDraftRequest,
     DraftEmailRequest,
     Mention,
@@ -258,10 +259,31 @@ def delivery_backend(settings):
     return backend, draft, sent
 
 
-def test_send_returns_real_sent_copy_not_invalid_draft_id(settings):
+def send_and_confirm(backend, request):
+    """Both phases of the send_draft tool: SendItem, then the Sent Items check."""
+    return backend.confirm_submission(
+        backend.send_draft(request), request.confirmation_timeout_seconds
+    )
+
+
+def test_send_alone_never_reads_sent_items(settings):
+    """The send phase runs in the exclusive writer section, so it must return as
+    soon as SendItem does; until confirmed, the honest answer is unconfirmed."""
     backend, draft, sent = delivery_backend(settings)
     result = backend.send_draft(SendDraftRequest(id="draft-id"))
+    assert result.status == "submitted_unconfirmed"
+    assert result.id is None
+    assert result.submission_id == draft.mcp_submission_id
+    assert "Do not resend" in result.warning
+    assert sent.queries == []
+    assert len(draft.sends) == 1
+
+
+def test_send_returns_real_sent_copy_not_invalid_draft_id(settings):
+    backend, draft, sent = delivery_backend(settings)
+    result = send_and_confirm(backend, SendDraftRequest(id="draft-id"))
     assert result.id == "new-sent-id"
+    assert result.warning is None
     assert result.status == "sent_confirmed"
     assert result.submission_id == draft.mcp_submission_id
     assert result.sent_copy_mailbox == "shared@example.com"
@@ -273,8 +295,10 @@ def test_send_returns_real_sent_copy_not_invalid_draft_id(settings):
 
 def test_no_wait_reports_submission_only(settings):
     backend, draft, sent = delivery_backend(settings)
-    result = backend.send_draft(SendDraftRequest(id="draft-id", confirmation_timeout_seconds=0))
+    request = SendDraftRequest(id="draft-id", confirmation_timeout_seconds=0)
+    result = send_and_confirm(backend, request)
     assert result.status == "submitted"
+    assert result.warning is None
     assert result.id is None
     assert sent.queries == []
     assert len(draft.sends) == 1
@@ -283,7 +307,7 @@ def test_no_wait_reports_submission_only(settings):
 def test_verification_failure_never_turns_successful_send_into_error(settings):
     backend, draft, sent = delivery_backend(settings)
     sent.failure = RuntimeError("server read unavailable")
-    result = backend.send_draft(SendDraftRequest(id="draft-id"))
+    result = send_and_confirm(backend, SendDraftRequest(id="draft-id"))
     assert result.status == "submitted_unconfirmed"
     assert result.id is None
     assert "Do not resend" in result.warning
@@ -306,7 +330,7 @@ def test_confirmation_waits_for_delayed_copy(settings, monkeypatch):
 
     sent.filter = delayed_filter
     monkeypatch.setattr("outlook_mcp.exchange_client.email.time.sleep", lambda _: None)
-    result = backend.send_draft(SendDraftRequest(id="draft-id"))
+    result = send_and_confirm(backend, SendDraftRequest(id="draft-id"))
     assert result.status == "sent_confirmed"
     assert result.id == "late-sent"
     assert len(draft.sends) == 1
@@ -318,7 +342,7 @@ def test_confirmation_timeout_does_not_resend(settings, monkeypatch):
     draft.send = lambda **kwargs: draft.sends.append(kwargs)
     clock = iter([0, 11])
     monkeypatch.setattr("outlook_mcp.exchange_client.email.time.monotonic", lambda: next(clock))
-    result = backend.send_draft(SendDraftRequest(id="draft-id"))
+    result = send_and_confirm(backend, SendDraftRequest(id="draft-id"))
     assert result.status == "submitted_unconfirmed"
     assert len(draft.sends) == 1
 
@@ -352,3 +376,18 @@ def test_rejects_sent_item_left_in_drafts(settings):
     with pytest.raises(APIError, match="not an unsent draft"):
         backend.send_draft(SendDraftRequest(id="draft-id"))
     assert draft.sends == [] and draft.saves == []
+
+
+def test_reply_with_mentions_reports_submission_without_polling(settings):
+    """reply_email is a direct send: it reports submission and never polls Sent
+    Items inside its exclusive section. create_reply_draft + send_draft is the
+    route that confirms."""
+    backend, draft, sent = delivery_backend(settings)
+    backend.create_reply_draft = lambda request: ActionResult(id="draft-id", status="draft")
+    request = ReplyEmailRequest(id="source", body="{{mention:owner}} hi", mentions=[mention()])
+    result = backend.reply_email(request)
+    assert result.status == "submitted"
+    assert result.warning is None
+    assert result.submission_id == draft.mcp_submission_id
+    assert sent.queries == []
+    assert len(draft.sends) == 1

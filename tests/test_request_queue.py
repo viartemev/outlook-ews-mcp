@@ -400,3 +400,72 @@ def test_the_read_only_flag_agrees_with_the_facade_retry_classification() -> Non
             f"{spec.name}: read_only={spec.read_only} but the facade "
             f"{'uses' if retries else 'does not use'} _retry_read"
         )
+
+
+class SendThenConfirmRegistry:
+    """A mutating send followed by a read-only confirmation, as send_draft does.
+
+    The confirmation only succeeds if a read finishes while it is still waiting --
+    impossible while the send's exclusive writer section is held."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.send_started = threading.Event()
+        self.release_send = threading.Event()
+        self.read_done = threading.Event()
+        self.sending = False
+        self.read_overlapped_send = False
+
+    def call(self, name: str, arguments: dict) -> tuple[dict, bool]:
+        if name == "send_draft":
+            self.sending = True
+            self.send_started.set()
+            self.release_send.wait(2)
+            self.sending = False
+            return {"status": "submitted_unconfirmed"}, False
+        self.read_overlapped_send |= self.sending
+        self.read_done.set()
+        return {"id": arguments["id"]}, False
+
+    def call_followup(self, name: str, arguments: dict, payload: dict) -> tuple[dict, bool]:
+        confirmed = self.read_done.wait(2)
+        return {"status": "sent_confirmed" if confirmed else "submitted_unconfirmed"}, False
+
+
+def test_a_read_runs_while_a_send_is_being_confirmed() -> None:
+    """send_draft polls Sent Items for up to confirmation_timeout_seconds after
+    SendItem. The polling only reads, so it must not hold the writer section:
+    otherwise every read waits out the whole confirmation budget."""
+    registry = SendThenConfirmRegistry()
+    gateway = ToolGateway(_settings())
+    send_spec = ToolSpec(
+        "send_draft",
+        "Send",
+        lambda c, a: None,
+        request_model=GetEmailMimeRequest,
+        followup=lambda c, a, p: None,
+    )
+    read_spec = ToolSpec(
+        "read_tool", "Read", lambda c, a: None, request_model=GetEmailMimeRequest, read_only=True
+    )
+    send_fn = bind_mcp_tool(registry.call, send_spec, gateway, registry.call_followup)
+    read_fn = bind_mcp_tool(registry.call, read_spec, gateway)
+    results: dict = {}
+
+    async def send() -> None:
+        results["send"] = await send_fn(id="draft-1")
+
+    async def scenario() -> None:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(send)
+            while not registry.send_started.is_set():
+                await anyio.sleep(0.005)
+            tg.start_soon(lambda: read_fn(id="email-1"))
+            await anyio.sleep(0.05)  # the read is now queued behind the send
+            registry.release_send.set()
+
+    anyio.run(scenario)
+
+    assert registry.read_overlapped_send is False
+    assert results["send"].structuredContent["status"] == "sent_confirmed"

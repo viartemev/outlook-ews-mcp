@@ -166,3 +166,43 @@ def test_registry_rejects_legacy_kwargs_wrapper(client, settings) -> None:
     payload, is_error = registry.call("search_contacts", {"kwargs": {"query": "ivan"}})
     assert is_error is True
     assert payload["error"] == "validation_error"
+
+
+def test_a_failed_followup_keeps_the_mutation_result() -> None:
+    """The mutation already happened. A follow-up that fails -- or is refused at
+    admission with server_busy -- must not turn it into an error a client would
+    retry, which for send_draft would mean a duplicate send."""
+
+    def call(name, arguments):
+        return {"status": "submitted_unconfirmed", "warning": "Do not resend."}, False
+
+    def call_followup(name, arguments, payload):
+        return {"error": "server_busy", "message": "busy"}, True
+
+    spec = ToolSpec(
+        "send_draft",
+        "Send",
+        lambda c, a: None,
+        request_model=SearchContactsRequest,
+        followup=lambda c, a, p: None,
+    )
+    tool_fn = bind_mcp_tool(call, spec, None, call_followup)
+
+    result = anyio.run(lambda: tool_fn(query="x"))
+
+    assert result.isError is False
+    assert result.structuredContent == {
+        "status": "submitted_unconfirmed",
+        "warning": "Do not resend.",
+    }
+
+
+def test_send_draft_tool_confirms_after_sending(client, settings) -> None:
+    server = build_mcp_server(settings=settings, client=client)
+    tool = server._tool_manager._tools["send_draft"]
+
+    result = anyio.run(lambda: tool.run({"id": "draft-1"}))
+
+    assert not result.isError
+    assert result.structuredContent["status"] == "sent_confirmed"
+    assert result.structuredContent["id"] == "sent-copy-1"

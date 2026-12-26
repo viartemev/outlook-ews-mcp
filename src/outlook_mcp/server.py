@@ -5,6 +5,7 @@ import secrets
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
@@ -91,21 +92,31 @@ class ToolRegistry:
         if not spec:
             error = APIError("not_found", f"unknown tool: {name}")
             return error.to_dict(), True
+        return self._run(name, name, lambda: spec.handler(self.client, arguments))
 
+    def call_followup(self, name: str, arguments: dict[str, Any], payload: Any) -> tuple[Any, bool]:
+        """Run the read-only second phase of a tool (ToolSpec.followup)."""
+        followup = self._specs[name].followup
+        assert followup is not None, f"{name} has no follow-up"
+        return self._run(
+            name, f"{name}.followup", lambda: followup(self.client, dict(arguments), payload)
+        )
+
+    def _run(self, name: str, label: str, handler: Callable[[], Any]) -> tuple[Any, bool]:
         started = time.perf_counter()
         # The hook in exchange_client/base.py reports each EWS HTTP request into
         # this accumulator; duration_ms minus ews_ms is the time spent in this
         # codebase rather than on the wire.
         ews = telemetry.start_collecting()
         try:
-            result = spec.handler(self.client, arguments)
+            result = handler()
             adapter = self._response_adapters.get(name)
             if adapter is not None:
                 result = dump_model(adapter.validate_python(result))
             duration_ms = round((time.perf_counter() - started) * 1000)
             logger.info(
                 "tool=%s status=ok duration_ms=%s ews_requests=%s ews_ms=%s",
-                name,
+                label,
                 duration_ms,
                 ews.requests,
                 round(ews.total_ms),
@@ -124,7 +135,7 @@ class ToolRegistry:
             logger.warning(
                 "tool=%s status=error duration_ms=%s ews_requests=%s ews_ms=%s error=%s "
                 "exception_type=%s",
-                name,
+                label,
                 duration_ms,
                 ews.requests,
                 round(ews.total_ms),
@@ -137,7 +148,7 @@ class ToolRegistry:
                 frames = traceback.extract_tb(root.__traceback__)
                 logger.error(
                     "tool=%s internal_trace=%s",
-                    name,
+                    label,
                     " <- ".join(
                         f"{frame.filename}:{frame.lineno}:{frame.name}" for frame in frames
                     ),
