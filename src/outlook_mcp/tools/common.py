@@ -9,14 +9,10 @@ from ..errors import validation_error_from_pydantic
 from ..exchange_client import ExchangeClient
 from ..models import ExchangeModel, dump_model
 
-RequestHook = Callable[[ExchangeClient, ExchangeModel], None]
-
 
 def tool_handler(
     method_name: str,
     request_model: type[ExchangeModel] | None = None,
-    *,
-    before: RequestHook | None = None,
 ) -> Callable[[ExchangeClient, dict[str, Any]], Any]:
     """Build a tool adapter with shared input validation and JSON serialization."""
 
@@ -28,8 +24,6 @@ def tool_handler(
             request = request_model.model_validate(arguments)
         except ValidationError as exc:
             raise validation_error_from_pydantic(exc) from exc
-        if before is not None:
-            before(client, request)
         return dump_model(method(request))
 
     handler.__name__ = method_name
