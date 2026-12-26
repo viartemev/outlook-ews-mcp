@@ -32,15 +32,15 @@ def test_ews_errors_passes_api_errors_through_without_a_cause_cycle(backend) -> 
     assert original.__cause__ is None
 
 
-def test_registry_survives_an_exception_that_is_its_own_cause() -> None:
+def test_registry_survives_an_exception_that_is_its_own_cause(settings) -> None:
     """`raise err from err` used to hang ToolRegistry's walk of the cause chain."""
 
-    class Client:
-        def ping(self):
+    class Backend:
+        def ping_exchange(self):
             err = APIError("validation_error", "boom")
             raise err from err
 
-    payload, is_error = ToolRegistry(Client()).call("ping_exchange", {})  # type: ignore[arg-type]
+    payload, is_error = ToolRegistry(Backend(), settings).call("ping_exchange", {})  # type: ignore[arg-type]
 
     assert is_error is True
     assert payload["error"] == "validation_error"

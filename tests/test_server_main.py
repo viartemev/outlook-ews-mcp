@@ -8,31 +8,28 @@ from pydantic import SecretStr
 
 from outlook_mcp import server as server_module
 from outlook_mcp.config import Settings
-from outlook_mcp.exchange_client import ExchangeClient
 from outlook_mcp.server import BearerTokenMiddleware, build_mcp_server, main
 
 
 def test_build_mcp_server_passes_http_host_and_port_to_constructor(
-    client: ExchangeClient, settings: Settings
+    fake_backend, settings: Settings
 ) -> None:
     """host/port belong on the FastMCP constructor, not on server.run() -
     passing them to run() raises TypeError against mcp==1.29.0's signature."""
     settings = settings.model_copy(update={"mcp_http_host": "0.0.0.0", "mcp_http_port": 9999})
-    server = build_mcp_server(settings=settings, client=client)
+    server = build_mcp_server(settings=settings, backend=fake_backend)
 
     assert server.settings.host == "0.0.0.0"
     assert server.settings.port == 9999
 
 
-def test_build_mcp_server_uses_distribution_name(client, settings) -> None:
-    server = build_mcp_server(settings=settings, client=client)
+def test_build_mcp_server_uses_distribution_name(fake_backend, settings) -> None:
+    server = build_mcp_server(settings=settings, backend=fake_backend)
 
     assert server.name == "outlook-ews-mcp"
 
 
-def test_main_stdio_runs_with_no_arguments(
-    monkeypatch, client: ExchangeClient, settings: Settings
-) -> None:
+def test_main_stdio_runs_with_no_arguments(monkeypatch, fake_backend, settings: Settings) -> None:
     calls: list[tuple[tuple, dict]] = []
 
     class FakeServer:
@@ -52,7 +49,7 @@ def test_main_stdio_runs_with_no_arguments(
     [("streamable-http", "streamable_http_app"), ("sse", "sse_app")],
 )
 def test_main_serves_http_transports_behind_the_bearer_token(
-    monkeypatch, client: ExchangeClient, settings: Settings, transport, app_factory
+    monkeypatch, fake_backend, settings: Settings, transport, app_factory
 ) -> None:
     """FastMCP.run() cannot require a token, so main() must serve the transport's
     ASGI app itself, wrapped in BearerTokenMiddleware."""
@@ -63,7 +60,7 @@ def test_main_serves_http_transports_behind_the_bearer_token(
             "mcp_http_port": 9999,
         }
     )
-    real_server = build_mcp_server(settings=settings, client=client)
+    real_server = build_mcp_server(settings=settings, backend=fake_backend)
     built: list[str] = []
     original = getattr(real_server, app_factory)
     monkeypatch.setattr(real_server, app_factory, lambda: built.append(app_factory) or original())
@@ -116,9 +113,9 @@ async def test_bearer_middleware_passes_the_right_token_through() -> None:
 
 @pytest.mark.anyio
 async def test_real_streamable_http_app_refuses_an_unauthenticated_tool_call(
-    client: ExchangeClient, settings: Settings
+    fake_backend, settings: Settings
 ) -> None:
-    app = build_mcp_server(settings=settings, client=client).streamable_http_app()
+    app = build_mcp_server(settings=settings, backend=fake_backend).streamable_http_app()
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ping_exchange"}}
 
     async with _token_client(app) as http:

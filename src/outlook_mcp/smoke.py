@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .config import get_settings
-from .exchange_client import ExchangeClient, build_default_backend
+from .exchange_client import build_default_backend
 from .models import ListEventsRequest, SearchEmailsRequest
 
 
@@ -44,20 +44,19 @@ def _sanitize_ping(payload: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     settings = get_settings()
     backend = build_default_backend(settings)
-    client = ExchangeClient(settings=settings, backend=backend)
 
-    ping = client.ping().model_dump(mode="json")
-    mailbox = client.get_mailbox_info().model_dump(mode="json")
+    ping = backend.ping_exchange().model_dump(mode="json")
+    mailbox = backend.get_mailbox_info().model_dump(mode="json")
 
     start = datetime.now(ZoneInfo(mailbox["timezone"]))
     end = start + timedelta(days=7)
     inbox = [
         item.model_dump(mode="json", by_alias=True)
-        for item in client.search_emails(SearchEmailsRequest(limit=5))
+        for item in backend.search_emails(SearchEmailsRequest(limit=5))
     ]
     events = [
         item.model_dump(mode="json", by_alias=True)
-        for item in client.list_events(ListEventsRequest(start=start, end=end))
+        for item in backend.list_events(ListEventsRequest(start=start, end=end))
     ]
 
     include_data = _env_flag("OUTLOOK_MCP_SMOKE_INCLUDE_DATA")

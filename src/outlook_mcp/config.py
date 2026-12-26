@@ -34,10 +34,10 @@ class Settings(BaseSettings):
     )
     exchange_version: str | None = Field(default=None, alias="EXCHANGE_VERSION")
     exchange_timeout: int = Field(default=30, alias="EXCHANGE_TIMEOUT", ge=1, le=300)
-    #: Total wall-clock budget for ExchangeClient's own retry of read-only calls
+    #: Total wall-clock budget for ToolRegistry's own retry of read-only tools
     #: when Exchange reports itself busy (0 disables retries). Not passed to
     #: exchangelib's retry_policy, which is always FailFast -- see
-    #: exchange_client/base.py and ExchangeClient._retry_read.
+    #: exchange_client/base.py and server.ToolRegistry._retry_read.
     exchange_max_retry_wait: int = Field(
         default=90, alias="EXCHANGE_MAX_RETRY_WAIT_SECONDS", ge=0, le=3600
     )
