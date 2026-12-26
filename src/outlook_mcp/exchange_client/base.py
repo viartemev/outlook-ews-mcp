@@ -3,11 +3,11 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -31,9 +31,17 @@ from exchangelib.errors import (
     ErrorExceededConnectionCount,
     ErrorFolderSavePropertyError,
     ErrorInternalServerTransientError,
+    ErrorInvalidId,
+    ErrorInvalidIdEmpty,
+    ErrorInvalidIdMalformed,
+    ErrorInvalidIdMalformedEwsLegacyIdFormat,
+    ErrorInvalidIdMonikerTooLong,
+    ErrorInvalidIdStoreObjectIdTooLong,
+    ErrorInvalidIdXml,
     ErrorIrresolvableConflict,
     ErrorItemNotFound,
     ErrorItemSavePropertyError,
+    ErrorNonExistentMailbox,
     ErrorServerBusy,
     ErrorTimeoutExpired,
     ErrorTooManyObjectsOpened,
@@ -109,24 +117,44 @@ def _ews_response_hook(response: Any, **kwargs: Any) -> None:
     )
 
 
-_TIMEZONE_FALLBACK_PATCHED = False
-#: Guards _TIMEZONE_FALLBACK_PATCHED: the patch itself is idempotent, but without a
-#: lock, concurrent first calls (ToolGateway runs tool bodies in a thread pool once
-#: MCP_MAX_CONCURRENCY > 1) can both observe it unset and both proceed to patch --
-#: harmless here, but the same check-then-act shape as the account lock below, so
-#: it gets the same treatment rather than relying on the patch being a no-op twice.
-_TIMEZONE_FALLBACK_LOCK = threading.Lock()
-_PROTOCOL_CONFIG_LOCK = threading.Lock()
 _GUID_TIMEZONE_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
-# EWSTimeZone.from_ms_id is a bare classmethod with no reference back to the account/backend
-# that triggered the parse, so the per-instance fallback timezone can't be passed as an argument.
-# Track it here instead: whichever backend's `.account` was most recently touched (on this thread/
-# async task) is the one whose fallback applies, since EWS response parsing always happens
-# synchronously underneath that access.
-_active_timezone_fallback: ContextVar[str | None] = ContextVar(
-    "_active_timezone_fallback", default=None
+#: EXCHANGE_TIMEZONE_FALLBACK, set by BaseEWSBackend.__init__. None until a backend
+#: exists, which leaves from_ms_id behaving exactly like exchangelib's own.
+_timezone_fallback: str | None = None
+_original_from_ms_id = EWSTimeZone.from_ms_id.__func__
+
+
+def _from_ms_id_with_fallback(cls: type[EWSTimeZone], ms_id: Any) -> EWSTimeZone:
+    """EWSTimeZone.from_ms_id that maps an unresolvable GUID timezone id to the fallback.
+
+    from_ms_id is a bare classmethod with no reference back to the account whose
+    response is being parsed, so the fallback cannot be passed in; it comes from
+    the module-level setting instead (one backend, one Settings per process).
+    """
+    try:
+        return _original_from_ms_id(cls, ms_id)
+    except UnknownTimeZone:
+        if _timezone_fallback and isinstance(ms_id, str) and _GUID_TIMEZONE_RE.match(ms_id):
+            logger.info("Mapping unknown Exchange timezone id to configured fallback")
+            return cls(_timezone_fallback)
+        raise
+
+
+EWSTimeZone.from_ms_id = classmethod(_from_ms_id_with_fallback)
+
+#: EWS response codes meaning the id string itself is unusable: not stale, not
+#: someone else's -- the caller passed something that was never a valid id
+#: (truncated, retyped, invented). Retrying the same value can never succeed.
+_MALFORMED_ID_ERRORS = (
+    ErrorInvalidId,
+    ErrorInvalidIdEmpty,
+    ErrorInvalidIdMalformed,
+    ErrorInvalidIdMalformedEwsLegacyIdFormat,
+    ErrorInvalidIdMonikerTooLong,
+    ErrorInvalidIdStoreObjectIdTooLong,
+    ErrorInvalidIdXml,
 )
 
 #: Well-known names map to the Account attribute and the class for a direct
@@ -140,17 +168,31 @@ _BUILTIN_FOLDERS = {
     "sentitems": ("sent", SentItems),
     "drafts": ("drafts", Drafts),
     "deleted": ("trash", DeletedItems),
+    "deleteditems": ("trash", DeletedItems),
     "trash": ("trash", DeletedItems),
     "junk": ("junk", JunkEmail),
+    "junkemail": ("junk", JunkEmail),
     "calendar": ("calendar", Calendar),
     "contacts": ("contacts", Contacts),
 }
+
+
+def _builtin_key(name: str) -> str:
+    """Normalize a folder name for _BUILTIN_FOLDERS.
+
+    Models often pass the English display names ("Sent Items", "Junk E-Mail").
+    On a mailbox in another language no folder carries that name, so the path
+    lookup fails. Spaces, hyphens and underscores are dropped before the lookup.
+    """
+    return re.sub(r"[\s_-]+", "", name).lower()
 
 
 class BaseEWSBackend:
     """Shared account/auth/error-mapping infra used by every domain mixin."""
 
     def __init__(self, settings: Settings) -> None:
+        global _timezone_fallback
+        _timezone_fallback = settings.exchange_timezone_fallback
         self.settings = settings
         self._account: Account | None = None
         #: Guards the check-then-act below. ToolGateway runs tool bodies in a thread
@@ -168,12 +210,10 @@ class BaseEWSBackend:
             with self._account_lock:
                 if self._account is None:
                     self._account = self._build_account()
-        _active_timezone_fallback.set(self.settings.exchange_timezone_fallback)
         return self._account
 
     def _build_account(self) -> Account:
         auth = build_auth_context(self.settings)
-        self._configure_timezone_fallback()
         # Always FailFast: exchangelib's own FaultTolerance retries a request until a
         # single backoff step exceeds max_wait, not until total elapsed time does, so
         # a server that keeps answering "busy, retry in N seconds" (N under max_wait)
@@ -222,7 +262,6 @@ class BaseEWSBackend:
             cached = self._other_accounts.get(key)
             if cached is not None:
                 self._other_accounts.move_to_end(key)
-                _active_timezone_fallback.set(self.settings.exchange_timezone_fallback)
                 return cached
 
             primary = self.account
@@ -282,93 +321,44 @@ class BaseEWSBackend:
         return endpoint
 
     def _configure_protocol(self, protocol: BaseProtocol) -> None:
-        """Configure a cached protocol exactly once and reject conflicting settings.
+        """Apply timeout, TLS verification and the telemetry hook to a protocol, once.
 
-        These used to be set as mutations on the shared `BaseProtocol` class, which meant the
-        first backend built in a process silently decided the behavior for every later one.
-        exchangelib caches Protocol by endpoint and credentials, so delegate Accounts
-        share it. Re-wrapping raw_session would duplicate hooks; silently applying a
-        second backend's settings would make behavior depend on construction order.
+        Set on the protocol instance, not the shared BaseProtocol class. exchangelib
+        caches Protocol by endpoint and credentials, so the delegate Accounts from
+        _account_for share the primary's protocol and come through here again:
+        re-wrapping raw_session would stack a second hook on every new session.
+        Callers hold the backend's account locks, and the primary account is always
+        built (and its protocol configured) before any delegate, so the marker check
+        needs no lock of its own.
         """
-        desired = (
-            self.settings.exchange_timeout,
-            self.settings.exchange_tls_verify,
-            self.settings.mcp_max_concurrency + 1,
-        )
-        with _PROTOCOL_CONFIG_LOCK:
-            configured = getattr(protocol, "_outlook_mcp_config", None)
-            if configured is not None:
-                if configured != desired:
-                    raise APIError(
-                        "validation_error",
-                        "conflicting settings for a shared Exchange protocol",
-                        details=[
-                            {
-                                "field": "EXCHANGE_TIMEOUT/EXCHANGE_VERIFY_SSL/"
-                                "EXCHANGE_CA_BUNDLE/MCP_MAX_CONCURRENCY",
-                                "reason": "the same endpoint and credentials are already "
-                                "active with different settings",
-                            }
-                        ],
-                    )
-                return
+        if getattr(protocol, "_outlook_mcp_configured", False):
+            return
 
-            protocol.TIMEOUT = self.settings.exchange_timeout
-            if hasattr(protocol, "_session_pool_lock"):
-                protocol.max_connections = self.settings.mcp_max_concurrency + 1
+        protocol.TIMEOUT = self.settings.exchange_timeout
+        verify_ssl = self.settings.exchange_tls_verify
+        original_raw_session = protocol.raw_session
 
-            verify_ssl = self.settings.exchange_tls_verify
-            original_raw_session = protocol.raw_session
+        def raw_session_with_verify(
+            prefix, oauth2_client=None, oauth2_session_params=None, oauth2_token_endpoint=None
+        ):
+            session = original_raw_session(
+                prefix,
+                oauth2_client=oauth2_client,
+                oauth2_session_params=oauth2_session_params,
+                oauth2_token_endpoint=oauth2_token_endpoint,
+            )
+            session.verify = verify_ssl
+            # Every session the pool ever creates -- including renewals and
+            # credential refreshes -- passes through raw_session, so this one
+            # hook covers the protocol's whole lifetime.
+            session.hooks["response"].append(_ews_response_hook)
+            return session
 
-            def raw_session_with_verify(
-                prefix, oauth2_client=None, oauth2_session_params=None, oauth2_token_endpoint=None
-            ):
-                session = original_raw_session(
-                    prefix,
-                    oauth2_client=oauth2_client,
-                    oauth2_session_params=oauth2_session_params,
-                    oauth2_token_endpoint=oauth2_token_endpoint,
-                )
-                session.verify = verify_ssl
-                # Every session the pool ever creates -- including renewals and
-                # credential refreshes -- passes through raw_session, so this one
-                # hook covers the protocol's whole lifetime.
-                session.hooks["response"].append(_ews_response_hook)
-                return session
-
-            protocol.raw_session = raw_session_with_verify
-            protocol._outlook_mcp_config = desired
+        protocol.raw_session = raw_session_with_verify
+        protocol._outlook_mcp_configured = True
 
         if not verify_ssl:
             logger.warning("SSL certificate verification is disabled for Exchange connections")
-
-    def _configure_timezone_fallback(self) -> None:
-        global _TIMEZONE_FALLBACK_PATCHED
-        if _TIMEZONE_FALLBACK_PATCHED:
-            return
-
-        with _TIMEZONE_FALLBACK_LOCK:
-            if _TIMEZONE_FALLBACK_PATCHED:
-                return
-
-            original = EWSTimeZone.from_ms_id.__func__
-
-            def from_ms_id_with_fallback(cls, ms_id):
-                try:
-                    return original(cls, ms_id)
-                except UnknownTimeZone:
-                    fallback_timezone = _active_timezone_fallback.get()
-                    if (
-                        fallback_timezone
-                        and isinstance(ms_id, str)
-                        and _GUID_TIMEZONE_RE.match(ms_id)
-                    ):
-                        logger.info("Mapping unknown Exchange timezone id to configured fallback")
-                        return cls(fallback_timezone)
-                    raise
-
-            EWSTimeZone.from_ms_id = classmethod(from_ms_id_with_fallback)
-            _TIMEZONE_FALLBACK_PATCHED = True
 
     def _resolve_folder(self, value: str | None) -> Folder:
         account = self.account
@@ -394,17 +384,46 @@ class BaseEWSBackend:
         parts = [segment for segment in value.strip("/").split("/") if segment]
         if not parts:
             return account.root
-        prefix = parts[0].lower()
-        if prefix in _BUILTIN_FOLDERS:
+
+        # exchangelib keeps the folder tree in memory for the Account's lifetime and
+        # only updates it for changes made through this process. Matching the path
+        # against that cache costs nothing once it is loaded, so it goes first and a
+        # plain name never pays for a GetFolder-by-id that cannot match. Only when
+        # neither matches is the cache dropped and the path tried once more, which is
+        # what makes folders created or renamed in Outlook since then resolvable.
+        try:
+            found = self._find_folder_by_path(account, parts)
+        except PermissionDeniedError:
+            # A delegate without mailbox-root access can still read a shared folder by id.
+            if _builtin_key(parts[0]) in _BUILTIN_FOLDERS:
+                raise
+            by_id = self._get_folder_by_id(value)
+            if by_id is None:
+                raise
+            return by_id
+        if found is not None:
+            return found
+        by_id = self._get_folder_by_id(value)
+        if by_id is not None:
+            return by_id
+        with self._ews_errors():
+            account.root.clear_cache()
+        found = self._find_folder_by_path(account, parts)
+        if found is not None:
+            return found
+        raise NotFoundError(value)
+
+    def _find_folder_by_path(self, account: Account, parts: list[str]) -> Folder | None:
+        # A name or path may start at a well-known folder ("Inbox/Projects") or at
+        # the mailbox top level ("Projects"). Neither lives under account.root,
+        # whose children are Top of Information Store plus dozens of hidden system
+        # folders -- user folders hang off TOIS itself.
+        if _builtin_key(parts[0]) in _BUILTIN_FOLDERS:
             found = self._builtin_path(account, parts)
             if found is not None:
                 return found
 
-        by_id = self._get_folder_by_id(value)
-        if by_id is not None:
-            return by_id
-
-        if prefix == "archive":
+        if parts[0].lower() == "archive":
             named = self._find_named_folder(parts[0])
             if named is not None:
                 found = self._walk_child_folders(named, parts[1:])
@@ -415,10 +434,10 @@ class BaseEWSBackend:
             found = self._walk_child_folders(start, parts)
             if found is not None:
                 return found
-        raise NotFoundError(value)
+        return None
 
     def _builtin_path(self, account: Account, parts: list[str]) -> Folder | None:
-        attr, folder_cls = _BUILTIN_FOLDERS[parts[0].lower()]
+        attr, folder_cls = _BUILTIN_FOLDERS[_builtin_key(parts[0])]
         with self._ews_errors():
             try:
                 start = getattr(account, attr)
@@ -652,6 +671,16 @@ class BaseEWSBackend:
             raise self._map_exception(exc, item_id) from exc
 
     def _map_exception(self, exc: Exception, item_id: str | None = None) -> APIError:
+        mapped = self._classify_exception(exc, item_id)
+        # exchangelib raises one exception class per EWS ResponseCode, so the class
+        # name *is* the code: it tells the caller what Exchange objected to without
+        # echoing the message text, which can carry SOAP, addresses or hostnames.
+        # The bare base class carries no code of its own.
+        if isinstance(exc, ResponseMessageError) and type(exc) is not ResponseMessageError:
+            mapped.extra["exchange_code"] = type(exc).__name__
+        return mapped
+
+    def _classify_exception(self, exc: Exception, item_id: str | None) -> APIError:
         if isinstance(exc, APIError):
             return exc
         if isinstance(exc, UnauthorizedError):
@@ -694,6 +723,21 @@ class BaseEWSBackend:
                 return NotFoundError(item_id)
             logger.warning("Exchange item not found")
             return APIError("not_found", "item was not found")
+        if isinstance(exc, _MALFORMED_ID_ERRORS):
+            # An input error, not not_found: that code means a well-formed id that
+            # no longer resolves (deleted, moved), where listing again and retrying
+            # makes sense. Here only fixing the argument does.
+            return APIError(
+                "validation_error",
+                "not a valid Exchange id; pass ids verbatim as a listing or an earlier "
+                "result returned them, never shortened or retyped",
+                extra={"id": item_id} if item_id else None,
+            )
+        if isinstance(exc, ErrorNonExistentMailbox):
+            return APIError(
+                "not_found",
+                "mailbox does not exist on this Exchange server; check the mailbox address",
+            )
         if isinstance(exc, (ErrorItemSavePropertyError, ErrorFolderSavePropertyError)):
             # An invalid/read-only property in the save request -- not a concurrent-
             # edit conflict, so this must not be reported as ConflictError.
@@ -738,13 +782,15 @@ class BaseEWSBackend:
         return BulkResult(succeeded=succeeded, failed=failed)
 
     def ping(self) -> PingResult:
-        started = datetime.now(UTC)
         account = self.account
         with self._ews_errors():
             inbox = account.inbox
-            count = inbox.total_count
-            del count
-        latency_ms = round((datetime.now(UTC) - started).total_seconds() * 1000)
+            # Account caches the Inbox folder object for its whole lifetime, so
+            # reading its counts answers from memory after the first call. refresh()
+            # is a real GetFolder -- the round trip a connectivity check is for.
+            started = time.monotonic()
+            inbox.refresh()
+            latency_ms = round((time.monotonic() - started) * 1000)
         parsed = urlparse(self.settings.exchange_server)
         version = getattr(getattr(account.protocol, "version", None), "api_version", None)
         return PingResult(

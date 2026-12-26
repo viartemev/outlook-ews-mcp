@@ -78,7 +78,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_mailbox_info",
-        "Get mailbox metadata",
+        "Get the mailbox address, display name, timezone (applied to times without an "
+        "offset) and Exchange version",
         get_mailbox_info,
         response_model=models.MailboxInfo,
         read_only=True,
@@ -136,7 +137,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "set_out_of_office",
         "Set the mailbox out-of-office (automatic reply): disabled, enabled, or "
-        "scheduled with a start/end window",
+        "scheduled with a start/end window. Replaces all settings: an omitted reply text "
+        "is cleared",
         set_out_of_office,
         request_model=models.OutOfOfficeSettings,
         response_model=models.OutOfOfficeSettings,
@@ -162,8 +164,10 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_thread",
-        "Get every message of a conversation in chronological order, bodies "
-        "included. Pass the id of any message in the thread, or a conversation_id "
+        "Get the messages of a conversation, oldest first, each with only its new "
+        "text as plain text (full text where Exchange has no unique body). Bodies share a "
+        "100,000-character budget spent newest first; use get_emails for a full or "
+        "HTML body. Pass the id of any message in the thread, or a conversation_id "
         "from a listing.",
         get_thread,
         request_model=models.GetThreadRequest,
@@ -187,8 +191,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "send_email",
-        "Send a new email. Set from_mailbox to send from a shared mailbox you have "
-        "Send As rights on; its Sent Items keeps the copy",
+        "Send a new email immediately. Use create_draft to review before sending",
         send_email,
         request_model=models.SendEmailRequest,
         response_model=models.SendResult,
@@ -196,7 +199,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "reply_email",
-        "Reply to an email",
+        "Reply to an email and send it immediately: to the sender only, or to everyone "
+        "with reply_all. Use create_reply_draft to review before sending",
         reply_email,
         request_model=models.ReplyEmailRequest,
         response_model=models.SendResult,
@@ -204,7 +208,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "forward_email",
-        "Forward an email",
+        "Forward an email to new recipients and send it immediately",
         forward_email,
         request_model=models.ForwardEmailRequest,
         response_model=models.SendResult,
@@ -255,8 +259,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "list_categories",
-        "List the categories in use, with counts. Collected from the most recent "
-        "messages of the given folders, not from the mailbox master category list.",
+        "List Outlook categories with usage counts and colours from the mailbox master "
+        "category list; without one, counts the categories on recent messages of folders.",
         list_categories,
         request_model=models.ListCategoriesRequest,
         response_model=list[models.CategoryUsage],
@@ -299,7 +303,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "create_draft",
-        "Create an email draft",
+        "Save a new email to Drafts without sending it; returns the draft id for "
+        "update_draft, add_attachment and send_draft",
         create_draft,
         request_model=models.DraftEmailRequest,
         response_model=models.ActionResult,
@@ -350,23 +355,24 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_attachment",
-        "Save an attachment to disk",
+        "Download a file attachment. Without save_path the content is returned inline, "
+        "base64-encoded in content_base64; with save_path it is written to that directory "
+        "under EXCHANGE_ATTACHMENT_ROOT, never overwriting an existing file, and saved_path "
+        "is returned. Embedded Exchange items (downloadable=false) cannot be downloaded.",
         get_attachment,
         request_model=models.GetAttachmentRequest,
         response_model=models.AttachmentResult,
-        # Not read_only: it writes a new file to local disk, and readOnlyHint tells
-        # clients the tool leaves its environment untouched (some auto-approve on
-        # it). Not destructive either: it never overwrites, only creates. It
-        # still leaves the mailbox alone, so it runs in parallel with reads.
+        # Not read_only: with save_path it writes a new file to local disk, and
+        # readOnlyHint tells clients the tool leaves its environment untouched (some
+        # auto-approve on it). Not destructive either: it never overwrites, only
+        # creates. It leaves the mailbox alone, so it runs in parallel with reads.
         mailbox_read_only=True,
     ),
     ToolSpec(
         "list_events",
-        "List up to limit calendar events in a time range. Set mailbox to view a colleague's "
-        "default calendar instead of your own (requires read access to that calendar "
-        "already granted on the server; not combinable with calendar_id). If only "
-        "free/busy is shared, events come from the availability service with an empty "
-        "id and only time, status, subject and location",
+        "List up to limit calendar events in a time range, recurring occurrences expanded, "
+        "without bodies. If mailbox shares only free/busy, events come from the "
+        "availability service with an empty id and only time, status, subject and location",
         list_events,
         request_model=models.ListEventsRequest,
         response_model=list[models.CalendarEvent],
@@ -374,8 +380,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_event",
-        "Get a calendar event by ID. Set mailbox to read from a colleague's "
-        "default calendar instead of your own",
+        "Get one calendar event by id, including its body",
         get_event,
         request_model=models.GetEventRequest,
         response_model=models.CalendarEvent,
@@ -383,7 +388,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "create_event",
-        "Create a calendar event",
+        "Create a calendar event, optionally all-day or recurring. With attendees it is a "
+        "meeting and invitations are sent immediately",
         create_event,
         request_model=models.CreateEventRequest,
         response_model=models.CreateEventResult,
@@ -391,7 +397,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "update_event",
-        "Update a calendar event",
+        "Update a calendar event. Omitted fields stay unchanged; attendees are notified "
+        "per send_updates (default all)",
         update_event,
         request_model=models.UpdateEventRequest,
         response_model=models.ActionResult,
@@ -399,7 +406,10 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "find_free_slots",
-        "Find up to limit meeting time slots",
+        "Find up to limit non-overlapping slots of `duration` minutes where every attendee "
+        "is free, checked in free/busy cells of up to 15 minutes. Attendees whose free/busy "
+        "the server cannot see are listed in unknown_attendees (all_available=false) rather "
+        "than blocking.",
         find_free_slots,
         request_model=models.FindFreeSlotsRequest,
         response_model=list[models.FreeSlot],
@@ -407,7 +417,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "delete_events",
-        "Delete one or more calendar event IDs in one call, with per-item results",
+        "Delete one or more calendar event IDs in one call, with per-item results. Meetings "
+        "you organize are cancelled for attendees unless notify_attendees is false",
         delete_events,
         request_model=models.BulkDeleteEventsRequest,
         response_model=models.BulkResult,
@@ -415,7 +426,8 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "respond_to_invites",
-        "Respond to one or more calendar invite IDs in one call, with per-item results",
+        "Accept, tentatively accept or decline meeting invitations (calendar event ids); "
+        "the organizer is notified. Per-item results",
         respond_to_invites,
         request_model=models.BulkRespondToInvitesRequest,
         response_model=models.BulkResult,
@@ -423,15 +435,18 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_my_availability",
-        "Get free and busy slots. Set mailbox to check a colleague's calendar instead of your own",
+        "Get busy periods (events not marked free) and the free gaps between them in a "
+        "time range, recurring meetings included. Set mailbox to check a colleague's "
+        "calendar. Fails with response_too_large when the range holds more than 1000 "
+        "events; narrow the range then",
         get_my_availability,
-        request_model=models.ListEventsRequest,
+        request_model=models.GetAvailabilityRequest,
         response_model=models.AvailabilityResult,
         read_only=True,
     ),
     ToolSpec(
         "list_calendars",
-        "List calendars",
+        "List your calendar folders; their ids work as calendar_id",
         list_calendars,
         response_model=list[models.CalendarInfo],
         read_only=True,
@@ -453,7 +468,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "search_contacts",
-        "Search contacts",
+        "Search personal contacts and/or the global address list (GAL)",
         search_contacts,
         request_model=models.SearchContactsRequest,
         response_model=list[models.ContactSummary],
@@ -461,7 +476,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_contact",
-        "Get a contact by ID",
+        "Get a contact's full details by id",
         get_contact,
         request_model=models.GetContactRequest,
         response_model=models.ContactFull,
@@ -469,14 +484,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "create_contact",
-        "Create a personal contact",
+        "Create a contact in your personal Contacts folder",
         create_contact,
         request_model=models.CreateContactRequest,
         response_model=models.ActionResult,
     ),
     ToolSpec(
         "update_contact",
-        "Update a personal contact",
+        "Update a personal contact. Omitted fields stay unchanged; null clears a field",
         update_contact,
         request_model=models.UpdateContactRequest,
         response_model=models.ActionResult,

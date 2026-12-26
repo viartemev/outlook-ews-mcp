@@ -67,7 +67,7 @@ that never modify the mailbox — they get more concurrency (see
 | Tool | Description | Read-only |
 | --- | --- | --- |
 | `ping_exchange` | Check connectivity to Exchange | ✅ |
-| `get_mailbox_info` | Get mailbox metadata | ✅ |
+| `get_mailbox_info` | Get the mailbox address, display name, timezone and Exchange version | ✅ |
 | `list_delegates` | List mailbox delegates and their folder permission levels — read-only because `exchangelib` has no delegate write support | ✅ |
 | `list_inbox_rules` | List server-side inbox rules | ✅ |
 | `create_inbox_rule` | Create a server-side rule. A successful response has `id: null`. Use `list_inbox_rules` to find the ID if needed. | |
@@ -86,28 +86,28 @@ that never modify the mailbox — they get more concurrency (see
 | --- | --- | --- |
 | `get_emails` | Read one or more email IDs in order, with per-item failures | ✅ |
 | `get_email_mime` | Export a message's raw RFC 822 MIME content, base64-encoded | ✅ |
-| `get_thread` | Get every message of a conversation in order, bodies included | ✅ |
+| `get_thread` | Get the messages of a conversation, oldest first, each with only its new text | ✅ |
 | `search_emails` | List or search mail. Defaults to Inbox; use `folder: all` or `*` for all mail folders | ✅ |
 | `send_email` | Send a new email; `from_mailbox` sends from a shared mailbox (needs Send As) | |
-| `reply_email` | Reply to an email | |
-| `forward_email` | Forward an email | |
+| `reply_email` | Reply and send immediately — to the sender, or to everyone with `reply_all` | |
+| `forward_email` | Forward an email and send it immediately | |
 | `move_emails` | Move one or more email IDs, with per-item results and new IDs | |
 | `copy_emails` | Copy one or more email IDs, with per-item results | |
 | `delete_emails` | Delete one or more email IDs, with per-item results (soft-deletes unless `hard_delete`) | |
 | `mark_emails` | Set read state, importance or follow-up flag for one or more email IDs | |
 | `categorize_emails` | Set, add or remove Outlook categories for one or more email IDs | |
-| `list_categories` | List categories in use with counts, sampled from recent messages (not the mailbox master category list) | ✅ |
+| `list_categories` | List categories with counts and colours from the mailbox master category list; without one, counts categories on recent messages | ✅ |
 | `list_folders` | List a tree (default `depth=2`) or pass `name` for all exact, case-insensitive matches (default `depth=10`). Both start at the mailbox root unless you set `parent`. Choose by path and use the ID for other tools. | ✅ |
 | `create_folder` | Create a mailbox folder | |
 | `rename_folder` | Rename a folder — refuses built-in folders (Inbox, Sent Items, Calendar, ...) | |
 | `delete_folder` | Delete a folder and everything in it — refuses built-in folders | |
-| `create_draft` | Create an email draft | |
+| `create_draft` | Save a new email to Drafts without sending it | |
 | `create_reply_draft` | Create a reply-all draft in the original conversation, with additional recipients, mentions and attachments; does not send | |
 | `update_draft` | Update a draft; omitted fields are left unchanged, `attachments` (if given) replaces the whole set | |
 | `send_draft` | Submit a draft and confirm its copy in Sent Items | |
 | `add_attachment` | Attach a local file to a message, typically a draft — the file must live under `EXCHANGE_ATTACHMENT_ROOT` | |
 | `delete_attachment` | Remove one attachment from a message by id | |
-| `get_attachment` | Save an attachment to disk | |
+| `get_attachment` | Download a file attachment: inline as base64 by default, or written under `EXCHANGE_ATTACHMENT_ROOT` with `save_path` | |
 
 If only a subfolder is shared, use its EWS ID or a path such as `Inbox/Projects`.
 Path lookup requires permission to list children at each step. `list_folders`
@@ -136,6 +136,12 @@ plain text without headers. Opt in with `include_html` or `include_headers`.
 Text and HTML share a 100,000-character batch budget in input order. Each
 message's `truncated` flag indicates a cut by the batch or per-body limit.
 
+`get_thread` returns each message's new text only (`unique_body`, plain text,
+full text where the server has none) with no HTML: every reply quotes the ones
+before it, and the thread already carries that history. Its bodies share the
+same 100,000-character budget, spent newest first, so the oldest bodies are cut
+first. Use `get_emails` for a message's full or HTML body.
+
 #### Migrating email and calendar tools
 
 | Previous tool | Replacement | Caller changes |
@@ -156,13 +162,13 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | --- | --- | --- |
 | `list_events` | List calendar events in a time range; pass `mailbox` for a colleague's or shared mailbox's default calendar (needs read access to that calendar, not combinable with `calendar_id`). If only free/busy is shared, falls back to the availability service: events then have an empty `id` and carry only time, status, subject and location | ✅ |
 | `get_event` | Get a calendar event by id; pass `mailbox` for a colleague's calendar | ✅ |
-| `create_event` | Create a calendar event | |
-| `update_event` | Update a calendar event | |
-| `find_free_slots` | Find open meeting time slots | ✅ |
+| `create_event` | Create an event, optionally all-day or recurring; with attendees, invitations go out immediately | |
+| `update_event` | Update an event; omitted fields stay unchanged, attendees notified per `send_updates` | |
+| `find_free_slots` | Find non-overlapping meeting slots (free/busy checked in cells of up to 15 minutes); attendees without free/busy data are listed in `unknown_attendees` instead of blocking every slot; your own address is not added automatically | ✅ |
 | `delete_events` | Delete one or more event IDs, with per-item results | |
 | `respond_to_invites` | Respond to one or more invite IDs, with per-item results | |
-| `get_my_availability` | Get free/busy slots; pass `mailbox` for a colleague's calendar | ✅ |
-| `list_calendars` | List calendars | ✅ |
+| `get_my_availability` | Get free/busy slots in a time range, recurring meetings always included; pass `mailbox` for a colleague's calendar. A range with more than 1000 events fails with `response_too_large`: narrow it | ✅ |
+| `list_calendars` | List your calendar folders; their ids work as `calendar_id` | ✅ |
 | `list_room_lists` | List Room Finder room lists (groups of meeting rooms) | ✅ |
 | `list_rooms` | List the meeting rooms in a Room Finder room list | ✅ |
 
@@ -170,10 +176,10 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 
 | Tool | Description | Read-only |
 | --- | --- | --- |
-| `search_contacts` | Search contacts | ✅ |
+| `search_contacts` | Search personal contacts and/or the global address list (GAL) | ✅ |
 | `get_contact` | Get a contact by id | ✅ |
 | `create_contact` | Create a personal contact | |
-| `update_contact` | Update a personal contact | |
+| `update_contact` | Update a personal contact; omitted fields stay unchanged, `null` clears a field | |
 | `delete_contact` | Delete a personal contact | |
 
 ## Typical use cases
@@ -195,7 +201,7 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 | Scoped connectivity | Connects only to the Exchange/EWS endpoint configured in `EXCHANGE_SERVER` |
 | No telemetry | Contains no telemetry, analytics, or third-party data export logic |
 | Secrets stay local | Keeps secrets in environment variables / `.env`, ignored by `.gitignore` (`.env`, `.env.*`, while keeping `.env.example`) |
-| Clean error payloads | Structured MCP error responses never include raw Exchange exception text, message bodies, attachment contents, or passwords; successful tools return only the mailbox data they were asked for |
+| Clean error payloads | Structured MCP error responses never include raw Exchange exception text, message bodies, attachment contents, or passwords; when Exchange rejected a request, `exchange_code` names the EWS response code (e.g. `ErrorInvalidIdMalformed`) instead; successful tools return only the mailbox data they were asked for |
 | Clean logs | `LOG_LEVEL` only controls the app's own `outlook_mcp.*` loggers; `exchangelib`'s SOAP XML loggers — which would otherwise dump full request/response XML, even at `ERROR` level on transport errors — are always force-silenced |
 | Clean Docker builds | `.dockerignore` excludes `.env`, tests, caches, and VCS metadata from the build context |
 
@@ -206,14 +212,16 @@ of `include_preview`. AQS cannot be combined with active structured filters.
 - `EXCHANGE_AUTH_TYPE=Basic` sends credentials in the clear, so the server refuses to
   start against an `http://` `EXCHANGE_SERVER`; only override with
   `EXCHANGE_ALLOW_INSECURE_BASIC_AUTH=true` for a local/test server you control.
-- `get_attachment` writes files to disk, and `send_email`/`reply_email`/`forward_email`/
-  `create_draft` read local files (via `attachments`) and attach their contents to
-  outgoing mail. Combined with untrusted email content, this is a plausible path for
-  prompt-injected exfiltration of any file readable by the process. Local file access is
-  **refused by default** and only works once `EXCHANGE_ATTACHMENT_ROOT` is set to an
-  absolute directory, which then confines both `attachments` paths and `get_attachment`'s
-  `save_path` to that directory tree (an unset `save_path` still falls back to the system
-  temp directory).
+- `get_attachment` with `save_path` writes files to disk, and `send_email`/`reply_email`/`forward_email`/
+  `create_draft`/`create_reply_draft`/`update_draft`/`add_attachment` read local files and
+  attach their contents to outgoing mail. Combined with untrusted email content, this is a
+  plausible path for prompt-injected exfiltration of any file readable by the process.
+  Local file access is **refused by default** and only works once
+  `EXCHANGE_ATTACHMENT_ROOT` is set to an absolute directory, which then confines both
+  attachment paths and `get_attachment`'s `save_path` to that directory tree. Without
+  `save_path`, `get_attachment` returns the content inline and touches no local file. Relative paths are resolved
+  against that directory, never the server's working directory; symlinks may not lead out
+  of it.
 - `outlook-ews-mcp-smoke` is privacy-safe by default and prints only masked mailbox info
   plus counts; set `OUTLOOK_MCP_SMOKE_INCLUDE_DATA=true` only if you explicitly want real
   inbox/event data in stdout.
@@ -270,11 +278,11 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 | `EXCHANGE_TIMEOUT` | `30` | Per-request timeout in seconds (1–300) |
 | `EXCHANGE_MAX_RETRY_WAIT_SECONDS` | `90` | Wall-clock retry budget for **read-only** calls when Exchange reports itself busy, not a retry count; `0` disables retries. Writes are never auto-retried |
 | `EXCHANGE_IMPERSONATE_AS` | unset | Mailbox to impersonate (requires Exchange impersonation permissions) |
-| `EXCHANGE_ATTACHMENT_MAX_SIZE_MB` | `10` | Max size per attachment, enforced on both upload and `get_attachment` download (1–100) |
+| `EXCHANGE_ATTACHMENT_MAX_SIZE_MB` | `10` | Max size per attachment, enforced on both upload and `get_attachment` download, inline or to disk (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_COUNT` | `10` | Max attachments on a single send/reply/forward/create_draft call (1–100) |
 | `EXCHANGE_ATTACHMENT_MAX_TOTAL_SIZE_MB` | `25` | Max combined attachment size on a single call (1–500) |
-| `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`save_path`; set to an absolute directory to allow paths inside it |
-| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); `get_emails` also applies its batch budget |
+| `EXCHANGE_ATTACHMENT_ROOT` | unset (disabled) | Directory that confines attachment paths. Unset **refuses** all local file access for `attachments`/`path`/`save_path`; set to an absolute directory to allow paths inside it (relative paths resolve against it) |
+| `EXCHANGE_EMAIL_BODY_MAX_CHARS` | `200000` | Default per-body cap for `get_emails` and `get_thread` (1,000–5,000,000); both also apply a 100,000-character batch budget |
 | `EXCHANGE_EMAIL_MIME_MAX_SIZE_MB` | `25` | Cap on raw MIME export size before base64 expansion (1–100) |
 | `EXCHANGE_SIGNATURE_TEXT` | unset | Appended to outgoing text bodies and replies/forwards. No EWS signature API exists, so this is configuration, not the mailbox's Outlook signature |
 | `EXCHANGE_SIGNATURE_HTML` | unset | Appended to outgoing HTML bodies. Same caveat as above; no cross-conversion between the two. Either can be skipped per call with `include_signature: false` |
@@ -298,7 +306,7 @@ A fully commented copy of every variable lives in [`.env.example`](.env.example)
 - Direct sends report `submitted`, not recipient delivery. `send_draft` looks up the
   sent copy and returns its new ID when confirmed; it never echoes the invalidated draft ID.
 - Attachment metadata includes `downloadable`; embedded Exchange item attachments have
-  `downloadable: false` and can't be saved by `get_attachment`.
+  `downloadable: false` and can't be downloaded by `get_attachment`.
 
 ## Reply drafts, Outlook mentions, and send confirmation
 

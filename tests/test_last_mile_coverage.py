@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from conftest import FakeExchangeBackend
 from exchangelib.errors import ErrorAccessDenied, UnauthorizedError, UnknownTimeZone
 from exchangelib.ewsdatetime import EWSTimeZone
 
@@ -112,8 +111,7 @@ def test_build_account_maps_a_connection_failure(settings, monkeypatch) -> None:
 
 
 def test_timezone_fallback_reraises_non_guid_ids(settings) -> None:
-    backend = EWSExchangeBackend(settings)
-    backend._configure_timezone_fallback()
+    EWSExchangeBackend(settings)
 
     with pytest.raises(UnknownTimeZone):
         EWSTimeZone.from_ms_id("Definitely Not A Timezone")
@@ -383,22 +381,6 @@ def test_attachment_metadata_maps_every_field(settings) -> None:
     assert meta.downloadable is True
 
 
-def test_attach_files_enforces_the_total_size_budget(settings, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "attachment_max_total_size_mb", 1)
-    one_mb = b"x" * (1024 * 1024)
-    first = tmp_path / "a.bin"
-    second = tmp_path / "b.bin"
-    first.write_bytes(one_mb)
-    second.write_bytes(one_mb)
-    backend = _backend(settings)
-    message = SimpleNamespace(attach=lambda a: None)
-
-    with pytest.raises(APIError) as excinfo:
-        backend._attach_files(message, [first, second])
-
-    assert excinfo.value.code == "validation_error"
-
-
 def test_sanitize_attachment_filename_fallbacks(settings) -> None:
     backend = _backend(settings)
     assert backend._sanitize_attachment_filename("..") == "attachment.bin"
@@ -600,6 +582,26 @@ def test_get_attachment_cleans_up_after_a_failed_write(settings, tmp_path, monke
     assert list(tmp_path.iterdir()) == []
 
 
+def test_get_attachment_inline_maps_a_failed_download(settings) -> None:
+    from exchangelib import FileAttachment
+
+    class BrokenContent(FileAttachment):
+        @property
+        def fp(self):
+            raise ErrorAccessDenied("content is gone")
+
+    attachment = BrokenContent()
+    attachment.attachment_id = SimpleNamespace(id="att-1")
+    attachment.name = "report.txt"
+    item = _mail_item(attachments=[attachment])
+    backend = _backend(settings, fetch=lambda **kwargs: iter([item]))
+
+    with pytest.raises(APIError) as excinfo:
+        backend.get_attachment(GetAttachmentRequest(email_id="item-1", attachment_id="att-1"))
+
+    assert excinfo.value.code == "permission_denied"
+
+
 def test_get_attachment_unknown_id_is_not_found(settings, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "attachment_root", tmp_path)
     item = _mail_item(attachments=[])
@@ -669,18 +671,6 @@ def test_configure_logging_writes_to_a_file(tmp_path, settings, monkeypatch) -> 
             if handler not in before:
                 root.removeHandler(handler)
                 handler.close()
-
-
-def test_added_attachment_hook_resolves_relative_paths(tmp_path, settings, monkeypatch) -> None:
-    from outlook_mcp.exchange_client import ExchangeClient
-    from outlook_mcp.tools.email import _validate_added_attachment
-
-    monkeypatch.setattr(settings, "attachment_root", tmp_path)
-    (tmp_path / "note.txt").write_text("hi")
-    client = ExchangeClient(settings=settings, backend=FakeExchangeBackend())
-
-    # Does not raise: the relative path resolves under the root.
-    _validate_added_attachment(client, AddAttachmentRequest(email_id="email-1", path="note.txt"))
 
 
 def test_update_event_request_and_free_slot_reject_reversed_ranges() -> None:
@@ -829,29 +819,6 @@ def test_unique_path_reraises_unexpected_open_errors(settings, tmp_path, monkeyp
 
     with pytest.raises(OSError):
         backend._create_new_file(tmp_path / "denied.txt")
-
-
-def test_timezone_fallback_double_checked_lock_inner_branch(settings, monkeypatch) -> None:
-    """The race the lock exists for: another thread completes the patch between
-    the outer check and acquiring the lock. Simulated with a lock whose acquire
-    flips the flag, so the inner check must return without re-patching."""
-    import outlook_mcp.exchange_client.base as base_module
-
-    class FlagFlippingLock:
-        def __enter__(self):
-            base_module._TIMEZONE_FALLBACK_PATCHED = True
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(base_module, "_TIMEZONE_FALLBACK_PATCHED", False)
-    monkeypatch.setattr(base_module, "_TIMEZONE_FALLBACK_LOCK", FlagFlippingLock())
-    original = EWSTimeZone.from_ms_id
-
-    EWSExchangeBackend(settings)._configure_timezone_fallback()
-
-    # The inner check won: from_ms_id was not wrapped a second time.
-    assert EWSTimeZone.from_ms_id == original
 
 
 def test_send_email_from_shared_mailbox_uses_its_account(settings, monkeypatch) -> None:

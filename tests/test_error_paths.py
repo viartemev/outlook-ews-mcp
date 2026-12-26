@@ -24,6 +24,7 @@ from outlook_mcp.models import (
     CreateContactRequest,
     CreateEventRequest,
     DeleteContactRequest,
+    GetAvailabilityRequest,
     GetContactRequest,
     ListEventsRequest,
     RecurrencePattern,
@@ -130,6 +131,29 @@ def test_shared_inbox_path_does_not_probe_the_mailbox_root(settings) -> None:
     backend._account = _OnlyInboxShared(inbox=SimpleNamespace(children=[sub]))
 
     assert backend._resolve_folder("Inbox/Sub") is sub
+
+
+@pytest.mark.parametrize("name", ["Sent Items", "sent items", "Sent_Items", "SentItems"])
+def test_resolve_folder_accepts_display_names_of_well_known_folders(settings, name) -> None:
+    # On a German mailbox the folder is "Gesendete Elemente", so "Sent Items" only
+    # resolves through the well-known folder map.
+    sent = SimpleNamespace(name="Gesendete Elemente")
+    backend = _backend(settings)
+    backend._account = SimpleNamespace(sent=sent)
+
+    assert backend._resolve_folder(name) is sent
+    assert backend._resolve_folder(name + "/") is sent
+
+
+def test_resolve_folder_accepts_display_names_as_path_start(settings) -> None:
+    child = SimpleNamespace(name="Projects", children=[])
+    sent = SimpleNamespace(name="Gesendete Elemente", children=[child])
+    root = SimpleNamespace(name="root", children=[])
+    backend = _backend(settings)
+    backend._account = SimpleNamespace(sent=sent, root=root)
+    backend._get_folder_by_id = lambda _value: None
+
+    assert backend._resolve_folder("Sent Items/Projects") is child
 
 
 def test_resolve_folder_maps_an_unreadable_well_known_folder(settings) -> None:
@@ -261,8 +285,7 @@ def test_map_exception_reports_non_exchange_failures_as_internal(settings, exc) 
 
 def test_ping_maps_an_inbox_failure(settings) -> None:
     class BadInbox:
-        @property
-        def total_count(self):
+        def refresh(self):
             raise UnauthorizedError("bad creds")
 
     backend = _backend(settings, inbox=BadInbox(), protocol=SimpleNamespace(version=None))
@@ -276,7 +299,7 @@ def test_ping_maps_an_inbox_failure(settings) -> None:
 def test_ping_and_mailbox_info_succeed_on_a_healthy_account(settings) -> None:
     backend = _backend(
         settings,
-        inbox=SimpleNamespace(total_count=5),
+        inbox=SimpleNamespace(refresh=lambda: None),
         protocol=SimpleNamespace(version=SimpleNamespace(api_version="Exchange2016")),
         primary_smtp_address="user@example.com",
         fullname="User Example",
@@ -464,7 +487,9 @@ def test_get_my_availability_maps_a_listing_failure(settings) -> None:
 
     with pytest.raises(APIError):
         backend.get_my_availability(
-            ListEventsRequest(start="2026-04-08T00:00:00+00:00", end="2026-04-09T00:00:00+00:00")
+            GetAvailabilityRequest(
+                start="2026-04-08T00:00:00+00:00", end="2026-04-09T00:00:00+00:00"
+            )
         )
 
 
@@ -472,7 +497,7 @@ def test_list_calendars_reports_the_default_calendar(settings) -> None:
     calendar = SimpleNamespace(
         id="cal-1", name="Календарь", folder_class="IPF.Appointment", children=[]
     )
-    root = SimpleNamespace(walk=lambda: iter([calendar]))
+    root = SimpleNamespace(walk=lambda: iter([calendar]), clear_cache=lambda: None)
     backend = _backend(
         settings, calendar=calendar, root=root, primary_smtp_address="user@example.com"
     )

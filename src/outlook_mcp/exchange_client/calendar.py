@@ -18,11 +18,13 @@ from exchangelib.recurrence import (
 
 from ..errors import APIError, PermissionDeniedError
 from ..models import (
+    MAX_EVENTS,
     ActionResult,
     AvailabilityResult,
     BulkDeleteEventsRequest,
     BulkRespondToInvitesRequest,
     BulkResult,
+    BusySlot,
     CalendarEvent,
     CalendarInfo,
     CreateEventRequest,
@@ -30,6 +32,7 @@ from ..models import (
     EmailAddress,
     FindFreeSlotsRequest,
     FreeSlot,
+    GetAvailabilityRequest,
     GetEventRequest,
     ListEventsRequest,
     ListRoomsRequest,
@@ -533,13 +536,21 @@ class CalendarOperationsMixin(BaseEWSBackend):
             else:
                 item.decline(body=request.message)
 
+    #: Width of one MergedFreeBusy cell, and the step between candidate slot
+    #: starts. Sampling at the meeting's own duration (as this used to) put every
+    #: candidate on a grid anchored at `start`: with a 9:00-9:30 meeting, a
+    #: 60-minute search from 9:00 could never offer 9:30.
+    _FREE_BUSY_SAMPLE_MINUTES = 15
+    #: MergedFreeBusy digit for "no data" -- an attendee whose availability the
+    #: server cannot see (external address, no rights). Not evidence of being busy.
+    _NO_DATA = "5"
+
     def find_free_slots(self, request: FindFreeSlotsRequest) -> list[FreeSlot]:
         start = self._to_ews_datetime(request.start)
         end = self._to_ews_datetime(request.end)
-        # EWS's free/busy sampling granularity is bounded to [5, 1440] minutes and
-        # is independent of the requested meeting duration -- a 1-minute meeting
-        # still has to be checked against 5-minute-wide free/busy samples.
-        sample_minutes = max(request.duration, 5)
+        # EWS bounds the sampling interval to [5, 1440] minutes; a meeting shorter
+        # than one cell gets cells no wider than itself.
+        sample_minutes = max(5, min(request.duration, self._FREE_BUSY_SAMPLE_MINUTES))
         with self._ews_errors():
             views = list(
                 self.account.protocol.get_free_busy_info(
@@ -559,7 +570,10 @@ class CalendarOperationsMixin(BaseEWSBackend):
         if not views:
             return []
 
-        merged_per_attendee = [getattr(view, "merged", "") or "" for view in views]
+        merged_per_attendee = [
+            (str(address), getattr(view, "merged", "") or "")
+            for address, view in zip(request.attendees, views, strict=True)
+        ]
         work_hours = self._parse_work_hours(request.work_hours)
         slots: list[FreeSlot] = []
         cursor = start
@@ -570,17 +584,37 @@ class CalendarOperationsMixin(BaseEWSBackend):
         # so isn't actually usable for scheduling a meeting of that length.
         while cursor + interval <= end:
             slot_end = cursor + interval
-            position = (cursor - start) // sample_interval
-            all_free = all(
-                position < len(merged) and merged[position] == "0" for merged in merged_per_attendee
-            )
-            if all_free and self._within_work_hours(cursor, slot_end, work_hours):
+            # Every cell the slot touches, not just the one it starts in: a slot
+            # starting in a free cell can still run into a busy one.
+            first = (cursor - start) // sample_interval
+            last = -((start - slot_end) // sample_interval)  # ceil division
+            unknown: list[str] = []
+            blocked = False
+            for address, merged in merged_per_attendee:
+                cells = merged[first:last]
+                # A short or empty grid says nothing about the uncovered tail.
+                cells = cells + self._NO_DATA * (last - first - len(cells))
+                if any(cell not in ("0", self._NO_DATA) for cell in cells):
+                    # Tentative, busy, OOF and working-elsewhere all block a slot.
+                    blocked = True
+                    break
+                if self._NO_DATA in cells:
+                    unknown.append(address)
+            if not blocked and self._within_work_hours(cursor, slot_end, work_hours):
                 slots.append(
-                    FreeSlot(start=cursor, end=slot_end, all_available=True, busy_attendees=[])
+                    FreeSlot(
+                        start=cursor,
+                        end=slot_end,
+                        all_available=not unknown,
+                        unknown_attendees=unknown,
+                    )
                 )
                 if len(slots) >= request.limit:
                     break
-            cursor = slot_end
+                # Offered slots don't overlap; after one, look right past it.
+                cursor = slot_end
+            else:
+                cursor += sample_interval
         return slots
 
     def _parse_work_hours(self, work_hours: WorkHours | None) -> tuple[time, time] | None:
@@ -599,19 +633,24 @@ class CalendarOperationsMixin(BaseEWSBackend):
         day_start, day_end = work_hours
         return slot_start.time() >= day_start and slot_end.time() <= day_end
 
-    def get_my_availability(self, request: ListEventsRequest) -> AvailabilityResult:
-        events, truncated = self._list_events_page(request)
+    def get_my_availability(self, request: GetAvailabilityRequest) -> AvailabilityResult:
+        # Recurring meetings always count, and the whole window has to fit in one
+        # read: leaving either out would report busy time as free.
+        events, truncated = self._list_events_page(
+            ListEventsRequest(**request.model_dump(), include_recurring=True, limit=MAX_EVENTS)
+        )
         if truncated:
             raise APIError(
                 "response_too_large",
-                "availability needs the complete event set; narrow the range or increase limit",
+                "availability needs the complete event set and the range holds more than "
+                f"{MAX_EVENTS} events; narrow the range",
             )
         # "Free" appointments are placeholders (e.g. reminders, holidays) that
         # don't actually block time -- only exclude those from busy time, the
         # same threshold find_free_slots applies to the EWS merged free/busy view.
         busy_events = [event for event in events if event.free_busy_status != "free"]
         busy_slots = [
-            {"start": event.start, "end": event.end, "subject": event.subject}
+            BusySlot(start=event.start, end=event.end, subject=event.subject)
             for event in busy_events
         ]
         target_account = (
@@ -631,8 +670,10 @@ class CalendarOperationsMixin(BaseEWSBackend):
             # Unlike _get_folder_by_id (which avoids walk() because it already knows the
             # target id), discovering *every* calendar folder in the tree has no id to look
             # up -- walk() is the only way. It costs one batched Deep-traversal FindFolder
-            # call, cached on `self.account.root` for the process lifetime, not one call per
-            # folder, so it doesn't carry the same scaling cost as issue #5 was about.
+            # call, not one call per folder, so it doesn't carry the same scaling cost as
+            # issue #5 was about. exchangelib would otherwise serve that tree from a cache
+            # kept for the Account's lifetime, missing calendars created in Outlook since.
+            self.account.root.clear_cache()
             folders = [
                 folder
                 for folder in self.account.root.walk()

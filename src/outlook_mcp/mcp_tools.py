@@ -11,8 +11,7 @@ from typing import Annotated, Any
 import anyio
 import anyio.to_thread
 from mcp.types import CallToolResult, TextContent
-from pydantic import Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, Field
 from pydantic.fields import FieldInfo
 
 from .config import Settings
@@ -185,7 +184,7 @@ class ToolSpec:
     read_only: bool = False
     destructive: bool = False
     #: Changes nothing in the mailbox even though read_only is False, because it
-    #: writes somewhere else (get_attachment saves to local disk). read_only is
+    #: writes somewhere else (get_attachment can save to local disk). read_only is
     #: what clients see as readOnlyHint and may auto-approve on, so it must stay
     #: honest; this flag only lets the gateway run the tool alongside reads.
     mailbox_read_only: bool = False

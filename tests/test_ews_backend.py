@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+import json
 import os
 import threading
 from datetime import UTC, datetime, timedelta, timezone
@@ -10,14 +12,19 @@ import pytest
 from exchangelib import CalendarItem, Message
 from exchangelib.errors import (
     ErrorAccessDenied,
+    ErrorInvalidIdEmpty,
     ErrorInvalidIdMalformed,
     ErrorIrresolvableConflict,
     ErrorItemNotFound,
     ErrorItemSavePropertyError,
+    ErrorMailRecipientNotFound,
+    ErrorNonExistentMailbox,
     ErrorServerBusy,
     ErrorTimeoutExpired,
     ErrorUnsupportedPathForQuery,
     RateLimitError,
+    ResponseMessageError,
+    TransportError,
     UnauthorizedError,
 )
 from exchangelib.ewsdatetime import EWSTimeZone
@@ -178,6 +185,52 @@ def test_map_exception_leaves_non_transient_errors_not_retryable(settings) -> No
     assert permission.retryable is False
 
 
+@pytest.mark.parametrize("error_cls", [ErrorInvalidIdMalformed, ErrorInvalidIdEmpty])
+def test_map_exception_reports_a_malformed_id_as_an_input_error(settings, error_cls) -> None:
+    """A truncated or retyped id can never succeed on retry; the caller has to fix
+    the argument, and the message has to say how."""
+    backend = EWSExchangeBackend(settings)
+
+    mapped = backend._map_exception(error_cls("Id is malformed."), item_id="AAMkAD-truncated")
+
+    assert mapped.code == "validation_error"
+    assert "verbatim" in mapped.message
+    assert mapped.extra["id"] == "AAMkAD-truncated"
+    assert mapped.extra["exchange_code"] == error_cls.__name__
+    assert mapped.retryable is False
+
+
+def test_map_exception_reports_a_missing_mailbox_as_not_found(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+
+    mapped = backend._map_exception(ErrorNonExistentMailbox("No mailbox with such guid"))
+
+    assert mapped.code == "not_found"
+    assert "mailbox" in mapped.message
+    assert mapped.extra["exchange_code"] == "ErrorNonExistentMailbox"
+
+
+def test_map_exception_names_the_ews_response_code_but_never_echoes_its_text(settings) -> None:
+    """The generic "exchange rejected the request" gives a caller nothing to act on.
+    exchangelib names one exception class per EWS ResponseCode, so the class name is
+    the code -- safe to return, unlike the message, which can carry addresses."""
+    backend = EWSExchangeBackend(settings)
+    secret_detail = "mail.internal.example user@example.com"
+
+    payload = backend._map_exception(ErrorMailRecipientNotFound(secret_detail)).to_dict()
+
+    assert payload["error"] == "exchange_error"
+    assert payload["exchange_code"] == "ErrorMailRecipientNotFound"
+    assert secret_detail not in json.dumps(payload)
+
+
+def test_map_exception_adds_no_exchange_code_without_an_ews_response_code(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+
+    for exc in (TransportError("socket closed"), ResponseMessageError("no code")):
+        assert "exchange_code" not in backend._map_exception(exc).to_dict()
+
+
 def test_map_exception_does_not_log_raw_exchange_message(settings, caplog) -> None:
     backend = EWSExchangeBackend(settings)
     secret_detail = "mail.internal.example user@example.com"
@@ -190,12 +243,12 @@ def test_map_exception_does_not_log_raw_exchange_message(settings, caplog) -> No
 def test_find_free_slots_accepts_generator_response(settings) -> None:
     backend = EWSExchangeBackend(settings)
     captured: dict = {}
-    backend._account = _fake_account([SimpleNamespace(merged="00")], captured)
+    backend._account = _fake_account([SimpleNamespace(merged="0" * 8)], captured)
 
     slots = backend.find_free_slots(_free_slots_request())
 
     assert captured["accounts"] == [("user@example.com", "Required", False)]
-    assert captured["merged_free_busy_interval"] == 60
+    assert captured["merged_free_busy_interval"] == 15
     assert len(slots) == 2
     assert slots[0].start.hour == 9
     assert slots[1].start.hour == 10
@@ -210,12 +263,13 @@ def test_find_free_slots_returns_empty_on_generator_without_views(settings) -> N
 
 def test_find_free_slots_raises_when_exchange_returns_error(settings) -> None:
     backend = EWSExchangeBackend(settings)
-    backend._account = _fake_account([ErrorInvalidIdMalformed("Id is malformed.")])
+    backend._account = _fake_account([ErrorMailRecipientNotFound("No such recipient.")])
 
     with pytest.raises(APIError) as excinfo:
         backend.find_free_slots(_free_slots_request())
 
     assert excinfo.value.code == "exchange_error"
+    assert excinfo.value.extra["exchange_code"] == "ErrorMailRecipientNotFound"
 
 
 def test_find_free_slots_requires_every_attendee_free(settings) -> None:
@@ -229,7 +283,9 @@ def test_find_free_slots_requires_every_attendee_free(settings) -> None:
             "end": "2026-04-13T11:00:00+03:00",
         }
     )
-    backend._account = _fake_account([SimpleNamespace(merged="00"), SimpleNamespace(merged="02")])
+    backend._account = _fake_account(
+        [SimpleNamespace(merged="0" * 8), SimpleNamespace(merged="0000" + "2222")]
+    )
 
     slots = backend.find_free_slots(request)
 
@@ -240,7 +296,7 @@ def test_find_free_slots_requires_every_attendee_free(settings) -> None:
 def test_find_free_slots_clamps_sub_5_minute_duration_to_ews_minimum(settings) -> None:
     """EWS rejects merged_free_busy_interval below 5, so a short meeting duration
     (e.g. 2 minutes) must still request a valid 5-minute sample, and slots must be
-    matched against the sample that covers each short slot's start time."""
+    matched against every sample the short slot overlaps."""
     backend = EWSExchangeBackend(settings)
     captured: dict = {}
     request = FindFreeSlotsRequest.model_validate(
@@ -257,7 +313,61 @@ def test_find_free_slots_clamps_sub_5_minute_duration_to_ews_minimum(settings) -
     slots = backend.find_free_slots(request)
 
     assert captured["merged_free_busy_interval"] == 5
-    assert [slot.start.minute for slot in slots] == [0, 2, 4]
+    # 9:04-9:06 would run into the busy 9:05-9:10 cell.
+    assert [slot.start.minute for slot in slots] == [0, 2]
+
+
+def test_find_free_slots_offers_a_slot_right_after_a_short_meeting(settings) -> None:
+    """Candidates used to sit on a grid of `duration` anchored at `start`: after a
+    9:00-9:30 meeting, a 60-minute search from 9:00 jumped straight to 10:00."""
+    backend = EWSExchangeBackend(settings)
+    # 9:00-9:30 busy, then free until 11:00.
+    backend._account = _fake_account([SimpleNamespace(merged="22" + "000000")])
+
+    slots = backend.find_free_slots(_free_slots_request())
+
+    assert [(slot.start.hour, slot.start.minute) for slot in slots] == [(9, 30)]
+    assert (slots[0].end.hour, slots[0].end.minute) == (10, 30)
+
+
+def test_find_free_slots_offers_non_overlapping_slots(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+    backend._account = _fake_account([SimpleNamespace(merged="0" * 8)])
+
+    slots = backend.find_free_slots(_free_slots_request())
+
+    assert all(a.end <= b.start for a, b in itertools.pairwise(slots))
+
+
+def test_find_free_slots_treats_tentative_as_blocking(settings) -> None:
+    backend = EWSExchangeBackend(settings)
+    # Tentative 9:15-9:30 and 10:15-10:30: no free hour fits around them.
+    backend._account = _fake_account([SimpleNamespace(merged="0100" + "0100")])
+
+    assert backend.find_free_slots(_free_slots_request()) == []
+
+
+def test_find_free_slots_reports_attendees_without_free_busy_data(settings) -> None:
+    """NoData (an external address, no free/busy rights) used to count as busy, so
+    a single such attendee made every search come back empty."""
+    backend = EWSExchangeBackend(settings)
+    request = FindFreeSlotsRequest.model_validate(
+        {
+            "attendees": ["me@example.com", "external@partner.example"],
+            "duration": 60,
+            "start": "2026-04-13T09:00:00+03:00",
+            "end": "2026-04-13T11:00:00+03:00",
+        }
+    )
+    backend._account = _fake_account(
+        [SimpleNamespace(merged="0" * 8), SimpleNamespace(merged="5" * 8)]
+    )
+
+    slots = backend.find_free_slots(request)
+
+    assert len(slots) == 2
+    assert all(slot.all_available is False for slot in slots)
+    assert all(slot.unknown_attendees == ["external@partner.example"] for slot in slots)
 
 
 def test_find_free_slots_filters_by_work_hours(settings) -> None:
@@ -271,7 +381,7 @@ def test_find_free_slots_filters_by_work_hours(settings) -> None:
             "work_hours": {"start": "09:00", "end": "18:00"},
         }
     )
-    backend._account = _fake_account([SimpleNamespace(merged="000")])
+    backend._account = _fake_account([SimpleNamespace(merged="0" * 12)])
 
     slots = backend.find_free_slots(request)
 
@@ -300,7 +410,7 @@ def test_find_free_slots_sends_window_in_utc(settings) -> None:
 def test_find_free_slots_returns_slots_in_mailbox_timezone(settings) -> None:
     backend = EWSExchangeBackend(settings)
     # First hour busy, second free: the free cell is counted from the requested start.
-    backend._account = _fake_account([SimpleNamespace(merged="20")])
+    backend._account = _fake_account([SimpleNamespace(merged="2222" + "0000")])
 
     slots = backend.find_free_slots(_free_slots_request())
 
@@ -322,7 +432,8 @@ def test_fetch_item_raises_api_error_when_exchange_returns_error(settings) -> No
     with pytest.raises(APIError) as excinfo:
         backend._fetch_item("not-an-ews-id")
 
-    assert excinfo.value.code == "exchange_error"
+    assert excinfo.value.code == "validation_error"
+    assert excinfo.value.extra["id"] == "not-an-ews-id"
 
 
 def test_fetch_item_rejects_item_whose_parent_folder_does_not_match_requested_folder(
@@ -856,6 +967,7 @@ def test_resolve_folder_by_id_uses_targeted_lookup_not_full_walk(
         yield from _folder_response("AAA=", "Projects")
 
     monkeypatch.setattr(GetFolder, "_chunked_get_elements", get_folders)
+    monkeypatch.setattr(backend, "_find_folder_by_path", lambda *_: None)
     result = backend._resolve_folder("AAA=")
 
     assert requested == ["AAA="]
@@ -957,12 +1069,13 @@ def test_resolve_folder_by_id_containing_slash_is_not_treated_as_path(
             yield resolved_folder
 
     class PoisonRoot:
+        children: list = []
+
         def walk(self):
             raise AssertionError("must not walk the full folder tree to resolve by id")
 
-        @property
-        def children(self):
-            raise AssertionError("must not fall back to path traversal when id lookup succeeds")
+        def clear_cache(self):
+            raise AssertionError("must not reload the folder tree when the id resolves")
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", FakeFolderCollection)
     backend._account = _fake_account_for_folder_resolution(PoisonRoot())
@@ -1077,7 +1190,7 @@ def test_resolve_folder_survives_a_mailbox_without_tois(settings, monkeypatch) -
 def test_resolve_folder_raises_not_found_for_an_unknown_path(settings, monkeypatch) -> None:
     backend = EWSExchangeBackend(settings)
     tois = SimpleNamespace(name="Top of Information Store", children=[])
-    root = SimpleNamespace(name="root", children=[tois], tois=tois)
+    root = SimpleNamespace(name="root", children=[tois], tois=tois, clear_cache=lambda: None)
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", _EmptyIdLookup)
     backend._account = _fake_account_for_folder_resolution(root)
@@ -1103,9 +1216,10 @@ def test_resolve_folder_by_id_propagates_auth_failure_instead_of_swallowing_it(
             raise UnauthorizedError("access denied")
 
     class PoisonRoot:
-        @property
-        def children(self):
-            raise AssertionError("must not fall back to path traversal on a real auth failure")
+        children: list = []
+
+        def clear_cache(self):
+            raise AssertionError("must not retry the path lookup after a real auth failure")
 
     monkeypatch.setattr(exchange_client_base, "FolderCollection", FakeFolderCollection)
     backend._account = _fake_account_for_folder_resolution(PoisonRoot())
@@ -1384,21 +1498,17 @@ def test_forward_email_saves_draft_attaches_files_then_sends(settings, tmp_path)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
-def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
+def test_read_attachments_rejects_fifo_without_hanging(settings, tmp_path) -> None:
     """A FIFO with no writer connected would block open() forever without O_NONBLOCK."""
     backend = EWSExchangeBackend(settings)
     fifo_path = tmp_path / "pipe"
     os.mkfifo(fifo_path)
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("should not attach a FIFO")
-
     outcome: dict = {}
 
     def run() -> None:
         try:
-            backend._attach_files(FakeMessage(), [fifo_path])
+            backend._read_attachments([fifo_path])
         except BaseException as exc:  # noqa: BLE001
             outcome["error"] = exc
 
@@ -1406,7 +1516,7 @@ def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
     thread.start()
     thread.join(timeout=5)
 
-    assert not thread.is_alive(), "_attach_files hung opening a FIFO with no writer"
+    assert not thread.is_alive(), "_read_attachments hung opening a FIFO with no writer"
     error = outcome.get("error")
     assert isinstance(error, APIError)
     assert error.code == "validation_error"
@@ -1414,39 +1524,40 @@ def test_attach_files_rejects_fifo_without_hanging(settings, tmp_path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="/dev/null device check is POSIX-specific")
-def test_attach_files_rejects_character_device(settings) -> None:
+def test_read_attachments_rejects_character_device(settings) -> None:
     settings.attachment_root = Path("/")
     backend = EWSExchangeBackend(settings)
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("should not attach a device file")
-
     with pytest.raises(APIError) as excinfo:
-        backend._attach_files(FakeMessage(), [Path(os.devnull)])
+        backend._read_attachments([Path(os.devnull)])
 
     assert excinfo.value.code == "validation_error"
     assert "not a regular file" in excinfo.value.details[0]["reason"]
 
 
-def test_attach_files_bounds_read_and_reports_oversize_from_actual_bytes(
-    settings, tmp_path
+def test_read_attachments_bounds_the_read_when_a_file_grew_after_fstat(
+    settings, tmp_path, monkeypatch
 ) -> None:
-    """The size check must come from bytes actually read, not the earlier path-based stat."""
+    """The size check must come from bytes actually read: a file that grows between
+    fstat and read must still be rejected, and never read past the limit."""
     settings.attachment_max_size_mb = 1
     backend = EWSExchangeBackend(settings)
     oversized = tmp_path / "big.bin"
-    oversized.write_bytes(b"x" * (1024 * 1024 + 1))
+    oversized.write_bytes(b"x" * (2 * 1024 * 1024))
+    real_fstat = os.fstat
 
-    class FakeMessage:
-        def attach(self, attachment):
-            raise AssertionError("oversized attachment must not be attached")
+    def fstat_before_growth(fd):
+        info = real_fstat(fd)
+        return os.stat_result((info.st_mode, *info[1:6], 0, *info[7:10]))
+
+    monkeypatch.setattr(os, "fstat", fstat_before_growth)
 
     with pytest.raises(APIError) as excinfo:
-        backend._attach_files(FakeMessage(), [oversized])
+        backend._read_attachments([oversized])
 
     assert excinfo.value.code == "validation_error"
     assert "EXCHANGE_ATTACHMENT_MAX_SIZE_MB=1" in excinfo.value.details[0]["reason"]
+    assert f"more than {1024 * 1024} bytes" in excinfo.value.details[0]["reason"]
 
 
 class _FakeFolder:
@@ -1957,6 +2068,9 @@ def test_search_emails_all_scope_uses_only_mail_folders(settings, monkeypatch, s
     captured: dict = {}
 
     class FakeRoot:
+        def clear_cache(self):
+            pass
+
         def walk(self):
             return [mail_folder, other_folder]
 
@@ -1991,6 +2105,9 @@ def test_search_emails_maps_error_raised_while_walking_folders(settings) -> None
     backend = EWSExchangeBackend(settings)
 
     class PoisonRoot:
+        def clear_cache(self):
+            pass
+
         def walk(self):
             raise UnauthorizedError("access denied")
 
@@ -2010,6 +2127,9 @@ def test_list_folders_maps_error_raised_while_walking_children(settings, name) -
     backend = EWSExchangeBackend(settings)
 
     class PoisonChildren:
+        def clear_cache(self):
+            pass
+
         @property
         def children(self):
             raise UnauthorizedError("access denied")

@@ -62,6 +62,8 @@ class FakeFolder(FakeQuerySet):
         self.children = list(children)
         self.parent = None
         self.unread_count = 0
+        self.clear_cache = lambda: None
+        self.refresh = lambda: None
         self.total_count = len(self.items)
 
 
@@ -101,7 +103,9 @@ def _backend(settings, *, folder=None, item=None, **account_extra) -> EWSExchang
         "inbox": inbox,
         "drafts": FakeFolder(name="Черновики"),
         # Well-known folders _resolve_folder may look up by name.
-        "root": SimpleNamespace(children=[], tois=SimpleNamespace(children=[inbox])),
+        "root": SimpleNamespace(
+            children=[], tois=SimpleNamespace(children=[inbox]), clear_cache=lambda: None
+        ),
         "sent": FakeFolder(name="Отправленные"),
         "trash": FakeFolder(name="Удаленные"),
         "junk": FakeFolder(name="Нежелательная"),
@@ -549,7 +553,7 @@ def test_add_attachment_requires_a_root_for_relative_paths(settings) -> None:
 
 
 def test_add_attachment_names_a_missing_file(settings, tmp_path) -> None:
-    backend = _backend(settings)
+    backend = _backend(settings.model_copy(update={"attachment_root": tmp_path}))
 
     with pytest.raises(APIError) as excinfo:
         backend.add_attachment(

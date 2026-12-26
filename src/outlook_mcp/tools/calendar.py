@@ -5,6 +5,7 @@ from ..models import (
     BulkRespondToInvitesRequest,
     CreateEventRequest,
     FindFreeSlotsRequest,
+    GetAvailabilityRequest,
     GetEventRequest,
     ListEventsRequest,
     ListRoomsRequest,
@@ -19,7 +20,7 @@ update_event = tool_handler("update_event", UpdateEventRequest)
 find_free_slots = tool_handler("find_free_slots", FindFreeSlotsRequest)
 delete_events = tool_handler("delete_events", BulkDeleteEventsRequest)
 respond_to_invites = tool_handler("respond_to_invites", BulkRespondToInvitesRequest)
-get_my_availability = tool_handler("get_my_availability", ListEventsRequest)
+get_my_availability = tool_handler("get_my_availability", GetAvailabilityRequest)
 list_calendars = tool_handler("list_calendars")
 list_room_lists = tool_handler("list_room_lists")
 list_rooms = tool_handler("list_rooms", ListRoomsRequest)
