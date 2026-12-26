@@ -52,8 +52,8 @@ ServerAddress = Annotated[str, BeforeValidator(_server_address), Field(min_lengt
 # Request field descriptions are published in each tool's input schema: they are
 # what the calling model reads. These recur across tools, so they live once here.
 _FOLDER = (
-    "Well-known name (inbox, sent, drafts, deleted, junk, archive), path like "
-    "'Inbox/Projects', or folder id."
+    "Folder id from list_folders, well-known name (inbox, sent, drafts, deleted, junk, "
+    "archive), top-level name, or path like 'Inbox/Projects'."
 )
 _EMAIL_IDS = "Ids as returned by search_emails, get_emails or get_thread."
 _LOCAL_TIME = "ISO 8601; no offset = mailbox timezone."
@@ -341,7 +341,7 @@ class InboxRuleConditions(ExchangeModel):
 
 
 class InboxRuleActions(ExchangeModel):
-    move_to_folder: str | None = Field(default=None, description=_FOLDER)
+    move_to_folder: str | None = None
     assign_categories: list[str] = Field(default_factory=list)
     mark_as_read: bool | None = None
     delete: bool | None = None
@@ -364,6 +364,7 @@ class CreateInboxRuleConditions(InboxRuleConditions):
 
 
 class CreateInboxRuleActions(InboxRuleActions):
+    move_to_folder: str | None = Field(default=None, description=_FOLDER)
     forward_to: list[EmailStr] = Field(default_factory=list)
 
 
@@ -379,8 +380,8 @@ class InboxRule(ExchangeModel):
 
 
 _RULE_BLOB = (
-    "true deletes desktop Outlook's rule blob (can wipe rules made in Outlook); with "
-    "false, Exchange may refuse the change."
+    "Delete desktop Outlook's rule blob (default true), which can wipe rules made "
+    "in Outlook; with false, Exchange may refuse the change."
 )
 _RULE_ID = "Rule id from list_inbox_rules."
 
@@ -519,7 +520,7 @@ class ListCategoriesRequest(ExchangeModel):
         default_factory=lambda: ["inbox"],
         min_length=1,
         description="Fallback when the mailbox has no master category list: folders whose "
-        "recent messages are counted.",
+        "recent messages are counted. " + _FOLDER,
     )
     limit: int = Field(
         default=200, ge=1, le=1000, description="Fallback only: recent messages per folder."
@@ -536,16 +537,30 @@ class CategoryUsage(ExchangeModel):
 
 class ListFoldersRequest(ExchangeModel):
     parent: str | None = Field(
-        default=None, description="Start below this folder. Default: mailbox root. " + _FOLDER
+        default=None, description="Starting folder (default: mailbox root). " + _FOLDER
+    )
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Exact folder name, case-insensitive. Returns a flat list of all matches within "
+            "the requested depth, without unrelated folders or subtrees."
+        ),
     )
     depth: int = Field(
-        default=2, ge=0, le=10, description="Levels of subfolders; 0 returns parent itself."
+        default_factory=lambda data: 10 if data["name"] is not None else 2,
+        ge=0,
+        le=10,
+        description=(
+            "Levels below parent (default 2 for the tree, 10 when filtering by name). "
+            "Use 1 for direct children or 0 for the parent itself."
+        ),
     )
 
 
 class CreateFolderRequest(ExchangeModel):
     name: str = Field(min_length=1)
-    parent: str | None = Field(default="inbox", description=_FOLDER)
+    parent: str | None = Field(default="inbox", description="Defaults to Inbox. " + _FOLDER)
 
 
 class RenameFolderRequest(ExchangeModel):
