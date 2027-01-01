@@ -4,7 +4,7 @@
 FROM ghcr.io/astral-sh/uv:latest@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
 # python:3.12-slim -- the newest version the CI test matrix covers; keep in sync.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS builder
 COPY --from=uv /uv /uvx /bin/
 
 # .git is not in the build context, so the version is passed in (CI derives it
@@ -20,7 +20,7 @@ COPY src ./src
 # image always installs exactly what CI tested and pip-audit scanned.
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 ARG VERSION=0.0.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="outlook-ews-mcp" \
